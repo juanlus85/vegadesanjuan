@@ -5,22 +5,45 @@ import { assertEventCardOwnSchema } from './event-card-schema.js';
 // Evita snapshots creados antes de esperar bloqueos de evento/familia/cuenta;
 // el protocolo de filas bloqueadas sigue siendo necesario para todos los escritores.
 export async function eventCardTransaction(pool, fn) {
+  // Si se modifica la sesión, no puede volver al pool compartido con otras rutas.
+  const cleanup = { discardAfterUse: false };
   return transaction({getConnection: async () => {
-    const conn = await pool.getConnection();
+    let conn;
     try {
+      conn = await pool.getConnection();
       // No permitir que un ENUM incompatible se convierta silenciosamente en ''.
-      // Se exige en cada conexión, sin cambiar la configuración del pool común.
-      const [rows] = await conn.query('SELECT @@SESSION.sql_mode AS mode, @@SESSION.foreign_key_checks AS foreign_checks, @@SESSION.unique_checks AS unique_checks');
-      const modes = String(rows[0]?.mode || '').toUpperCase().split(',').map(x => x.trim());
-      if ((!modes.includes('STRICT_ALL_TABLES') && !modes.includes('STRICT_TRANS_TABLES')) ||
-          Number(rows[0]?.foreign_checks) !== 1 || Number(rows[0]?.unique_checks) !== 1) throw new Error();
+      // La activación es por conexión, nunca global; conservamos los demás modos.
+      const readState = async () => {
+        const [rows] = await conn.query('SELECT @@SESSION.sql_mode AS mode, @@SESSION.foreign_key_checks AS foreign_checks, @@SESSION.unique_checks AS unique_checks');
+        if (rows.length !== 1 || typeof rows[0].mode !== 'string') throw new Error();
+        return rows[0];
+      };
+      const parseModes = mode => mode.toUpperCase().split(',').map(x => x.trim()).filter(Boolean);
+      const isStrict = modes => modes.includes('STRICT_ALL_TABLES') || modes.includes('STRICT_TRANS_TABLES');
+      let state = await readState();
+      const before = parseModes(state.mode);
+      let modes = before;
+      if (!isStrict(modes)) {
+        // También descartar si el resultado de SET es incierto.
+        cleanup.discardAfterUse = true;
+        await conn.query("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_TRANS_TABLES')");
+        state = await readState();
+        modes = parseModes(state.mode);
+        if (!before.every(mode => modes.includes(mode))) throw new Error();
+      }
+      if (!isStrict(modes) || Number(state.foreign_checks) !== 1 || Number(state.unique_checks) !== 1) throw new Error();
       const [checks] = await conn.query("SHOW SESSION VARIABLES LIKE 'check_constraint_checks'");
-      if (checks.length && !['ON','1'].includes(String(checks[0].Value).toUpperCase())) throw new Error();
+      if (checks.length > 1 || (checks.length === 1 && !['ON','1'].includes(String(checks[0].Value).toUpperCase()))) throw new Error();
+      if (!checks.length) {
+        // MySQL no tiene esta variable; MariaDB sí debe permitir comprobarla.
+        const [versions] = await conn.query('SELECT VERSION() AS version');
+        if (versions.length !== 1 || typeof versions[0].version !== 'string' || /mariadb/i.test(versions[0].version)) throw new Error();
+      }
       await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
       return conn;
     }
-    catch { try { conn.destroy(); } catch {} throw new HttpError(503, 'No se pudo preparar la transacción; consulta el estado antes de repetir.'); }
-  }}, fn);
+    catch { try { conn?.destroy(); } catch {} throw new HttpError(503, 'No se pudo preparar la transacción; consulta el estado antes de repetir.'); }
+  }}, fn, cleanup);
 }
 
 // Separado del checkout anterior y de la cuota anual. El webhook sigue operativo

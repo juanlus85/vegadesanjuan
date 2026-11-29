@@ -128,7 +128,7 @@ export function parseEventDate(value) {
   return madridDateTime(date);
 }
 
-export async function transaction(pool, fn) {
+export async function transaction(pool, fn, cleanup = {}) {
   const connection = await pool.getConnection();
   let begun = false, commitStarted = false, destroy = false;
   try {
@@ -151,7 +151,7 @@ export async function transaction(pool, fn) {
     }
     throw error;
   } finally {
-    if (destroy) { try { connection.destroy(); } catch { /* sin detalles de conexión */ } }
+    if (destroy || cleanup.discardAfterUse) { try { connection.destroy(); } catch { /* sin detalles de conexión */ } }
     else { try { connection.release(); } catch { try { connection.destroy(); } catch {} } }
   }
 }

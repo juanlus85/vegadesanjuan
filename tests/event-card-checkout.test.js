@@ -118,8 +118,17 @@ test('Checkout de entradas: MariaDB aislado, proveedor falso y webhook firmado s
       await sql.query("ALTER TABLE ticket_orders MODIFY status ENUM('pending','paid','expired','cancelled','refunded','needs_review') NOT NULL DEFAULT 'pending'");
       assert.equal((await request(path)).json.available,true);
       const nonStrict=await pool.getConnection();
-      await nonStrict.query("SET SESSION sql_mode=''");
-      await assert.rejects(eventCardTransaction({getConnection:async()=>nonStrict}, async()=>{}), /transacción/);
+      await nonStrict.query("SET SESSION sql_mode='NO_ENGINE_SUBSTITUTION'");
+      let destroyed=false;
+      const destroy=nonStrict.destroy.bind(nonStrict);
+      nonStrict.destroy=()=>{destroyed=true;destroy();};
+      const configured=await eventCardTransaction({getConnection:async()=>nonStrict}, async conn=>{
+        const [[state]]=await conn.query('SELECT @@SESSION.sql_mode AS mode'); return state.mode;
+      });
+      assert.match(configured,/STRICT_TRANS_TABLES/);
+      assert.match(configured,/NO_ENGINE_SUBSTITUTION/);
+      assert.equal(destroyed,true);
+      await assert.rejects(eventCardTransaction({getConnection:async()=>{throw new Error('pool unavailable');}}, async()=>{}), /consulta el estado/);
       const noForeignChecks=await pool.getConnection();
       await noForeignChecks.query('SET SESSION foreign_key_checks=0');
       await assert.rejects(eventCardTransaction({getConnection:async()=>noForeignChecks}, async()=>{}), /transacción/);
