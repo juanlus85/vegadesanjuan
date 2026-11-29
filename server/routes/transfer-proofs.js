@@ -105,6 +105,13 @@ export async function validateProofStorage() {
     if (legacy.length) {
       throw new ProofStorageError('Hay justificantes de disco pendientes de migrar: no cambies de almacén sin copia y verificación.');
     }
+    // Los justificantes públicos todavía no tienen almacenamiento MySQL.
+    // La tabla puede no existir en instalaciones anteriores a Cartero.
+    const [publicTables] = await db.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='public_event_proofs'");
+    if (publicTables.length) {
+      const [publicProofs] = await db.execute('SELECT order_id FROM public_event_proofs LIMIT 1');
+      if (publicProofs.length) throw new ProofStorageError('Hay justificantes públicos en disco; no cambies de almacén sin migrarlos y verificarlos.');
+    }
   } catch (error) {
     if (error instanceof ProofStorageError) throw error;
     throw new ProofStorageError('No se pudo comprobar el almacén MySQL de justificantes; revisa conexión y migraciones.');

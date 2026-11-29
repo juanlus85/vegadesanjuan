@@ -4,6 +4,7 @@ import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, HeartHandshake, MapPin, Menu, MessageCircle, Plus, ShieldCheck, UsersRound, X } from 'lucide-react';
 import MemberArea from './components/MemberArea';
 import AdminArea from './components/AdminArea';
+import PublicCarteroReal from './components/PublicCarteroReal';
 import RegistrationAddress from './components/RegistrationAddress';
 import RegistrationHousehold, { createEmptyRegistrationHousehold, validateRegistrationHousehold } from './components/RegistrationHousehold';
 import type { RegistrationHouseholdValue } from './components/RegistrationHousehold';
@@ -64,6 +65,7 @@ function RouteEffects() {
       '/contacto': 'Contacto | Vega de San Juan',
       '/alta': 'Hazte socio | Vega de San Juan',
       '/acceso': 'Acceso socios | Vega de San Juan',
+      '/cartero-real': 'Reserva del Cartero Real | Vega de San Juan',
     };
     document.title = titles[pathname] || (pathname.startsWith('/admin') ? 'Administración | Vega de San Juan' : pathname.startsWith('/socios') ? 'Área de socios | Vega de San Juan' : 'Página no encontrada | Vega de San Juan');
     let robots = document.querySelector('meta[name="robots"]');
@@ -139,7 +141,7 @@ function SectionLabel({ children }: { children: ReactNode }) {
 }
 
 function EventList() {
-  type Event = { id?: number; title?: string; startsAt?: string; starts_at?: string; location?: string };
+  type Event = { id?: number; title?: string; startsAt?: string; starts_at?: string; location?: string; public_cartero?: boolean | number | string };
   const [status, setStatus] = useState<'loading' | 'error' | 'loaded'>('loading');
   const [events, setEvents] = useState<Event[]>([]);
   useEffect(() => {
@@ -155,12 +157,14 @@ function EventList() {
     if (!parts) return 'Fecha pendiente de confirmar';
     return new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))));
   };
+  const hasPublicBooking = (event: Event) => event.public_cartero === true || event.public_cartero === 1 || event.public_cartero === '1';
+  const visibleEvents = [...events.filter(hasPublicBooking), ...events.filter(event => !hasPublicBooking(event))].slice(0, 3);
   return <div className="agenda" aria-live="polite">
     <div className="agenda-heading"><span><CalendarDays size={19} /> Agenda vecinal</span><Link to="/acceso">Área de socios <ArrowUpRight size={16} /></Link></div>
     {status === 'loading' && <p>Cargando próximas actividades…</p>}
     {status === 'error' && <p>La agenda no está disponible en este momento. Puedes consultarnos para saber más.</p>}
     {status === 'loaded' && events.length === 0 && <p>Aún no hay próximas actividades publicadas. ¡Vuelve pronto!</p>}
-    {status === 'loaded' && events.slice(0, 3).map((event, index) => <div className="event-row" key={event.id ?? index}><div><strong>{event.title || 'Actividad de la asociación'}</strong><span>{dateLabel(event.startsAt || event.starts_at)}{event.location ? ` · ${event.location}` : ''}</span></div><ArrowUpRight size={18} aria-hidden="true" /></div>)}
+    {status === 'loaded' && visibleEvents.map((event, index) => <div className="event-row" key={event.id ?? index}><div><strong>{event.title || 'Actividad de la asociación'}</strong><span>{dateLabel(event.startsAt || event.starts_at)}{event.location ? ` · ${event.location}` : ''}</span>{hasPublicBooking(event) && <Link className="underlined-link" to="/cartero-real">Reservar entradas <ArrowUpRight size={16} /></Link>}</div><ArrowUpRight size={18} aria-hidden="true" /></div>)}
   </div>;
 }
 
@@ -291,7 +295,6 @@ function isValidBirthDate(value: string, today: string): boolean {
   return day >= 1 && day <= daysInMonth[month - 1] && value <= today;
 }
 
-type PaymentPreference = 'manual' | 'single_card' | 'subscription';
 
 function proofFileError(file: File): string | null {
   if (file.size === 0 || file.size > 8 * 1024 * 1024) return 'El justificante debe tener contenido y pesar como máximo 8 MiB.';
@@ -337,15 +340,11 @@ function Register() {
   const [password, setPassword] = useState(''); const [confirm, setConfirm] = useState(''); const [privacy, setPrivacy] = useState(false);
   const [members, setMembers] = useState<HouseholdMember[]>([]); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState<FormStatus>(null);
   const [household, setHousehold] = useState<RegistrationHouseholdValue>(createEmptyRegistrationHousehold);
-  const [paymentPreference, setPaymentPreference] = useState<PaymentPreference>('manual');
+  const paymentPreference = 'manual';
   const [proofFile, setProofFile] = useState<File | null>(null); const proofInput = useRef<HTMLInputElement>(null);
   const [uploadingProof, setUploadingProof] = useState(false); const [proofNotice, setProofNotice] = useState<FormStatus>(null);
   const [done, setDone] = useState<'success' | 'unconfirmed' | null>(null);
   function updateMember(index: number, field: keyof HouseholdMember, value: string) { setMembers(items => items.map((item, i) => i === index ? { ...item, [field]: value } : item)); }
-  function changePaymentPreference(value: PaymentPreference) {
-    setPaymentPreference(value); setNotice(null);
-    if (value !== 'manual') setProofFile(null);
-  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (busy) return; setNotice(null);
     if (!name.trim() || !email.trim() || !address.trim()) { setNotice({ kind: 'error', message: 'Completa el nombre, el correo y la dirección de tu vivienda.' }); return; }
@@ -361,7 +360,7 @@ function Register() {
     if (!isValidBirthDate(birthDate, today)) { setNotice({ kind: 'error', message: 'Introduce una fecha de nacimiento real y no futura para el titular.' }); return; }
     const invalidMemberIndex = members.findIndex(member => member.birthDate && !isValidBirthDate(member.birthDate, today));
     if (invalidMemberIndex !== -1) { setNotice({ kind: 'error', message: `La fecha de nacimiento del familiar ${invalidMemberIndex + 1} debe ser real y no futura.` }); return; }
-    if (paymentPreference === 'manual' && proofFile) {
+    if (proofFile) {
       const error = proofFileError(proofFile);
       if (error) { setNotice({ kind: 'error', message: error }); return; }
     }
@@ -374,9 +373,9 @@ function Register() {
         setPassword(''); setConfirm(''); setDone('unconfirmed'); window.scrollTo(0, 0);
         return;
       }
-      if (paymentPreference === 'manual' && proofFile) setUploadingProof(true);
+      if (proofFile) setUploadingProof(true);
       setPassword(''); setConfirm(''); setDone('success'); window.scrollTo(0, 0);
-      if (paymentPreference === 'manual' && proofFile) {
+      if (proofFile) {
         try {
           await uploadTransferProof(proofFile, identity);
           setProofNotice({ kind: 'success', message: 'El justificante se ha adjuntado para su revisión por la asociación.' });
@@ -402,7 +401,7 @@ function Register() {
     <label>Teléfono <span className="optional">(opcional)</span><input type="tel" maxLength={40} autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} /></label>
     <RegistrationHousehold value={household} onChange={setHousehold} maxBirthDate={todayInMadrid()} />
     <div className="member-fields"><h3>Otras personas de la unidad familiar</h3><p>Si hay otras personas en tu vivienda, puedes añadirlas aquí. No repitas al segundo asociado ni a los hijos ya indicados. Para cada persona añadida, indica su nombre y relación; su fecha de nacimiento es opcional. Podrás gestionarlas después.</p>{members.map((member, index) => <div className="member-entry" key={index}><div className="member-title"><strong>Familiar {index + 1}</strong><button type="button" className="remove-member" onClick={() => setMembers(items => items.filter((_, i) => i !== index))}>Eliminar</button></div><div className="field-row"><label>Nombre *<input required maxLength={160} value={member.name} onChange={e => updateMember(index, 'name', e.target.value)} /></label><label>Relación *<input required maxLength={80} value={member.relationship} onChange={e => updateMember(index, 'relationship', e.target.value)} /></label></div><label className="member-birth-date"><span>Fecha de nacimiento del familiar {index + 1} <span className="optional">(opcional)</span></span><input type="date" min="1000-01-01" max={todayInMadrid()} value={member.birthDate} onFocus={e => { e.currentTarget.max = todayInMadrid(); }} onChange={e => { updateMember(index, 'birthDate', e.target.value); setNotice(null); }} onInvalid={() => setNotice({ kind: 'error', message: `La fecha de nacimiento del familiar ${index + 1} debe ser real y no futura.` })} /></label></div>)}<button className="add-member" type="button" disabled={members.length >= 99} onClick={() => setMembers(items => [...items, { name: '', relationship: '', birthDate: '' }])}><Plus size={17} /> Añadir persona</button></div>
-    <fieldset className="payment-options"><legend>Modalidad de pago *</legend><label className="payment-option"><input type="radio" name="paymentPreference" value="manual" checked={paymentPreference === 'manual'} onChange={() => changePaymentPreference('manual')} /><span>Transferencia o gestión manual</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="single_card" checked={paymentPreference === 'single_card'} onChange={() => changePaymentPreference('single_card')} /><span>Solicitar pago único con tarjeta</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="subscription" checked={paymentPreference === 'subscription'} onChange={() => changePaymentPreference('subscription')} /><span>Solicitar suscripción anual con tarjeta</span></label><p>El alta no inicia ningún pago y 2026 está exento. Desde 2027, con tu familia aprobada y una cuota pendiente, podrás iniciar el pago con tarjeta en el panel de socios. La asociación comprobará el pago manualmente.</p>{paymentPreference === 'manual' && <div className="proof-field"><div className="transfer-details"><h3>Datos para transferencia</h3><p>2026 está exento: no corresponde transferir la cuota de 2026. El alta no exige pagar ahora. Antes de realizar una transferencia, consulta con la asociación si tienes alguna cuota vencida.</p><dl><div><dt>IBAN</dt><dd>ES22 0081 0265 9800 0147 6850</dd></div><div><dt>Titular</dt><dd>Asociación de Vecinos Vega de San Juan</dd></div><div><dt>Concepto</dt><dd>Nombre o domicilio y, si ayuda, el año de la cuota.</dd></div><div><dt>Importe</dt><dd>20,00 € por familia/vivienda y año, a partir del 1 de enero de 2027.</dd></div></dl></div><label htmlFor="transfer-proof">Justificante de transferencia <span className="optional">(opcional)</span></label><input ref={proofInput} id="transfer-proof" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-describedby="proof-hint" onChange={e => { const file = e.target.files?.[0] ?? null; setProofFile(file); const error = file && proofFileError(file); setNotice(error ? { kind: 'error', message: error } : null); }} /><p id="proof-hint">PDF, JPEG o PNG; máximo 8 MiB. Se enviará después de registrar el alta.</p>{proofFile && <button type="button" className="remove-member" onClick={() => { setProofFile(null); if (proofInput.current) proofInput.current.value = ''; setNotice(null); }}>Quitar justificante</button>}</div>}</fieldset>
+    <fieldset className="payment-options"><legend>Cuota por transferencia</legend><p>El alta no realiza ningún cobro. La asociación revisa los pagos manualmente.</p><div className="proof-field"><div className="transfer-details"><h3>Datos para transferencia</h3><p>2026 está exento: no corresponde transferir la cuota de 2026. El alta no exige pagar ahora. Antes de realizar una transferencia, consulta con la asociación si tienes alguna cuota vencida.</p><dl><div><dt>IBAN</dt><dd>ES22 0081 0265 9800 0147 6850</dd></div><div><dt>Titular</dt><dd>Asociación de Vecinos Vega de San Juan</dd></div><div><dt>Concepto</dt><dd>Nombre o domicilio y, si ayuda, el año de la cuota.</dd></div><div><dt>Importe</dt><dd>20,00 € por familia/vivienda y año, a partir del 1 de enero de 2027.</dd></div></dl></div><label htmlFor="transfer-proof">Justificante de transferencia <span className="optional">(opcional)</span></label><input ref={proofInput} id="transfer-proof" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-describedby="proof-hint" onChange={e => { const file = e.target.files?.[0] ?? null; setProofFile(file); const error = file && proofFileError(file); setNotice(error ? { kind: 'error', message: error } : null); }} /><p id="proof-hint">PDF, JPEG o PNG; máximo 8 MiB. Se enviará después de registrar el alta.</p>{proofFile && <button type="button" className="remove-member" onClick={() => { setProofFile(null); if (proofInput.current) proofInput.current.value = ''; setNotice(null); }}>Quitar justificante</button>}</div></fieldset>
     <div className="privacy-box"><p><strong>Información sobre privacidad.</strong> La Asociación de Vecinos Vega de San Juan utilizará los datos facilitados, incluidos la fecha de nacimiento del titular, los datos opcionales de contacto del segundo asociado, los comentarios y, si los añades, el nombre, la relación y la fecha de nacimiento de los miembros de la familia, para tramitar tu solicitud y gestionar la relación con la asociación. La fecha de nacimiento de cada miembro es opcional. Incluye datos de otras personas, especialmente de menores, solo si estás autorizado a facilitarlos. Si adjuntas un justificante, se utilizará para revisar el pago. Puedes solicitar información o ejercer tus derechos escribiendo a <a href={contactMailto(contactEmail)}>{contactEmail}</a>.</p><label className="check-label"><input type="checkbox" required checked={privacy} onChange={e => setPrivacy(e.target.checked)} /><span>He leído esta información y consiento el tratamiento de los datos facilitados para tramitar el alta. *</span></label></div>
     <Notice value={notice} /><button className="button button-green button-full" disabled={busy}>{busy ? 'Enviando solicitud…' : 'Solicitar el alta'} <ArrowRight size={18} /></button><p className="form-hint center">Al solicitar el alta no se realiza ningún pago.</p>
     </fieldset></form><p className="form-bottom">¿Ya tienes cuenta? <Link to="/acceso">Accede aquí</Link></p></>}</div></div></section></PublicLayout>;
@@ -426,5 +425,5 @@ export default function App() {
     }).catch(() => { /* Conserva el correo público de referencia si no hay configuración válida. */ });
     return () => { mounted = false; };
   }, []);
-  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
+  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/cartero-real" element={<PublicLayout><PublicCarteroReal /></PublicLayout>} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
 }

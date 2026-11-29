@@ -3,6 +3,36 @@ import { assertEventCardSchema, eventCardTransaction, isUuid } from './event-car
 
 const MAX = 4294967295;
 const changed = () => new HttpError(409, 'Tu sesión, cuenta o familia ha cambiado; actualiza la página.');
+
+// El llamante YA tiene events.id FOR UPDATE. Todos los escritores públicos y
+// familiares deben tomar ese mismo lock antes de leer o cambiar ocupación.
+// Las lecturas bloqueantes son actuales también bajo REPEATABLE READ; una suma
+// consistente podría usar una instantánea tomada antes de esperar al evento.
+export async function eventOccupancy(conn, eventId) {
+  try {
+    await conn.execute('SELECT event_id, status, adult_qty, child_qty, guest_qty FROM public_event_orders LIMIT 0 FOR UPDATE');
+    const [tables] = await conn.execute("SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'public_event_orders'");
+    if (tables.length !== 1 || tables[0].TABLE_TYPE !== 'BASE TABLE' || String(tables[0].ENGINE).toLowerCase() !== 'innodb') throw new Error();
+    const [tickets] = await conn.execute(`SELECT member_qty, guest_qty FROM ticket_orders WHERE event_id = ?
+      AND (status IN ('paid','needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()))) FOR UPDATE`, [eventId]);
+    const [publicOrders] = await conn.execute(`SELECT status, adult_qty, child_qty, guest_qty FROM public_event_orders
+      WHERE event_id = ? FOR UPDATE`, [eventId]);
+    let total = 0n;
+    const add = value => {
+      if (!/^(0|[1-9][0-9]*)$/.test(String(value))) throw new Error();
+      total += BigInt(value);
+    };
+    for (const row of tickets) { add(row.member_qty); add(row.guest_qty); }
+    for (const row of publicOrders) {
+      if (!['pending', 'paid', 'needs_review', 'cancelled'].includes(row.status)) throw new Error();
+      if (row.status !== 'cancelled') { add(row.adult_qty); add(row.child_qty); add(row.guest_qty); }
+    }
+    return total;
+  } catch {
+    // La ausencia o incompatibilidad del esquema público nunca significa cero.
+    throw new HttpError(503, 'El aforo público requiere una migración y revisión coordinadas.');
+  }
+}
 export function identityFrom(req) {
   const userId = positiveId(req.session?.userId), familyId = positiveId(req.session?.familyId);
   if (positiveId(req.get('X-Expected-User-Id')) !== userId || positiveId(req.get('X-Expected-Family-Id')) !== familyId) throw changed();
@@ -119,11 +149,8 @@ export async function createReservation(pool, req, eventId, identity, input, mod
       const [booked] = await conn.execute(`SELECT COALESCE(SUM(member_qty), 0) AS n FROM ticket_orders WHERE event_id = ? AND family_id = ?
         AND (status IN ('paid','needs_review') OR (status='pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [eventId, identity.familyId]);
       if (Number(booked[0].n) + members > Number(limits[0].n)) throw new HttpError(422, 'Superas el límite familiar incluyendo pedidos pendientes o en revisión.');
-      if (event.capacity != null) {
-        const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty+guest_qty), 0) AS n FROM ticket_orders WHERE event_id = ?
-          AND (status IN ('paid','needs_review') OR (status='pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [eventId]);
-        if (Number(occupied[0].n) + members + input.guestQty > Number(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas.');
-      }
+      const occupied = await eventOccupancy(conn, eventId);
+      if (event.capacity != null && occupied + BigInt(members + input.guestQty) > BigInt(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas.');
       if (!await cardCheckoutTimeAllowed(conn, eventId)) throw new HttpError(409, 'El pago con tarjeta debe iniciarse con al menos 50 minutos de antelación al evento.');
       const [insert] = await conn.execute(`INSERT INTO ticket_orders (event_id,family_id,member_qty,guest_qty,amount_cents,status,expires_at)
         VALUES (?,?,?,?,?,'pending',NULL)`, [eventId, identity.familyId, members, input.guestQty, total]);

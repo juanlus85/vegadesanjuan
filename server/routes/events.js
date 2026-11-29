@@ -3,12 +3,14 @@ import { createHash } from 'node:crypto';
 import db from '../lib/db.js';
 import { requireUser, requireAdmin } from '../lib/auth.js';
 import { HttpError, bool, integer, madridDateTime, parseEventDate, positiveId, requireStripeConfig, route, stripeConfig, text, transaction } from '../lib/stripe.js';
+import { eventOccupancy } from '../lib/event-card-store.js';
 
 const router = Router();
 // El límite es el máximo representable por las columnas INT UNSIGNED, no un
 // límite de invitados por familia. El aforo y Stripe pueden acotar la operación.
 const MAX_QUANTITY = 4294967295;
 const MAX_STRIPE_AMOUNT = 99999999;
+const TRANSFER_DESTINATION = 'ES22 0081 0265 9800 0147 6850';
 
 function familyId(req) {
   if (!req.session.familyId) throw new HttpError(403, 'No tienes una unidad familiar asociada.');
@@ -120,6 +122,51 @@ function eventFields(body, creating) {
   return fields;
 }
 
+function paymentFields(body, creating) {
+  const fields = {};
+  for (const [key, column, defaultValue] of [
+    ['transferAllowed', 'transfer_allowed', true], ['bizumAllowed', 'bizum_allowed', false], ['publicCartero', 'public_cartero', false],
+  ]) if (creating || Object.hasOwn(body, key)) fields[column] = bool(body[key] ?? (creating && !Object.hasOwn(body, key) ? defaultValue : body[key]), key) ? 1 : 0;
+  if (creating || Object.hasOwn(body, 'bizumDestination')) {
+    const value = body.bizumDestination ?? (creating && !Object.hasOwn(body, 'bizumDestination') ? '' : body.bizumDestination);
+    if (typeof value !== 'string' || value.length > 100 || /[\x00-\x1f\x7f-\x9f]/u.test(value)) throw new HttpError(400, 'El destino Bizum no es válido.');
+    fields.bizum_destination = value.trim();
+  }
+  return fields;
+}
+function validatePaymentConfig(config, ticketsEnabled) {
+  const validFlag = value => [0, 1, '0', '1', false, true].includes(value);
+  if (!config || !validFlag(config.transfer_allowed) || !validFlag(config.bizum_allowed) ||
+      !validFlag(config.public_cartero) || typeof config.bizum_destination !== 'string' || config.bizum_destination.length > 100 ||
+      /[\x00-\x1f\x7f-\x9f]/u.test(config.bizum_destination)) throw new HttpError(503, 'La configuración de pago requiere revisión.');
+  if (Number(config.bizum_allowed) === 1 && !config.bizum_destination.trim()) throw new HttpError(422, 'Indica el destino de Bizum antes de habilitarlo.');
+  if (Number(ticketsEnabled) === 1 && !Number(config.transfer_allowed) && !Number(config.bizum_allowed)) throw new HttpError(422, 'Un evento con entradas necesita al menos un método de pago.');
+}
+async function assertPaymentConfigSchema(conn) {
+  try {
+    await conn.execute('SELECT event_id, transfer_allowed, bizum_allowed, bizum_destination, public_cartero, public_cartero_unique FROM event_payment_config LIMIT 0 FOR UPDATE');
+    await requireTransactionalEventTables(conn, ['event_payment_config']);
+    const [columns] = await conn.execute(`SELECT GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'event_payment_config' AND COLUMN_NAME = 'public_cartero_unique'`);
+    const expression = String(columns[0]?.GENERATION_EXPRESSION || '').toLowerCase().replace(/[`\s()]/g, '');
+    const [keys] = await conn.execute(`SELECT COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, SUB_PART FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'event_payment_config' AND INDEX_NAME = 'uq_event_public_cartero'`);
+    if (!expression.includes('casewhenpublic_cartero=1then1elsenullend') || keys.length !== 1 || keys[0].COLUMN_NAME !== 'public_cartero_unique' ||
+        Number(keys[0].SEQ_IN_INDEX) !== 1 || Number(keys[0].NON_UNIQUE) !== 0 || keys[0].SUB_PART != null) throw new Error();
+  } catch { throw new HttpError(503, 'La configuración de pagos requiere una migración coordinada.'); }
+}
+async function lockedPaymentConfig(conn, eventId) {
+  const [rows] = await conn.execute('SELECT transfer_allowed, bizum_allowed, bizum_destination, public_cartero FROM event_payment_config WHERE event_id = ? FOR UPDATE', [eventId]);
+  if (rows.length !== 1) throw new HttpError(503, 'La configuración de pago del evento requiere revisión.');
+  return rows[0];
+}
+function eventWithPayment(row) {
+  const { payment_config_id, ...event } = row;
+  if (payment_config_id == null || [event.transfer_allowed, event.bizum_allowed, event.public_cartero].some(value => ![0, 1, '0', '1', false, true].includes(value)) ||
+      typeof event.bizum_destination !== 'string') throw new HttpError(503, 'La configuración de pago del evento requiere revisión.');
+  return event;
+}
+
 router.get('/member/events', requireUser, route(async (req, res) => {
   const family = familyId(req);
   const userId = positiveId(req.session.userId), role = req.session.role;
@@ -136,13 +183,14 @@ router.get('/member/events', requireUser, route(async (req, res) => {
       throw new HttpError(409, 'Tu cuenta o familia ha cambiado; actualiza la página.');
     }
     const [rows] = await conn.execute(`
-      SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
+      SELECT e.*, p.event_id AS payment_config_id, p.transfer_allowed, p.bizum_allowed, p.bizum_destination, p.public_cartero,
+        DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
         (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
         COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
           AND (t.status IN ('paid', 'needs_review') OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
-      FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
+      FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
       WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [family, family, family]);
-    return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
+    return rows.map(row => { const e = eventWithPayment(row); return { ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }; });
   });
   res.json({ ok: true, events });
 }));
@@ -225,11 +273,12 @@ async function requireTransactionalEventTables(conn, tables) {
   }
 }
 async function prepareManualOrderDetails(conn) {
-  const tables = ['event_ticket_order_details', 'event_card_attempts'];
+  const tables = ['event_ticket_order_details', 'event_card_attempts', 'event_manual_payment_details'];
   try {
     // Mantener bloqueos de metadatos hasta COMMIT, incluso en una tabla vacía.
     await conn.execute('SELECT order_id, adult_qty, child_qty, guest_qty FROM event_ticket_order_details LIMIT 0 FOR UPDATE');
     await conn.execute('SELECT order_id FROM event_card_attempts LIMIT 0 FOR UPDATE');
+    await conn.execute('SELECT order_id, method, destination FROM event_manual_payment_details LIMIT 0 FOR UPDATE');
   } catch (error) { unavailableEventFeature(error, tables); }
   await requireTransactionalEventTables(conn, tables);
 }
@@ -352,39 +401,56 @@ router.post('/member/events/:id/rsvp/v3', privateNoStore, requireUser, route(asy
   res.json({ ok: true, identity, attending, details });
 }));
 
-function manualOrder(row) {
+function manualOrder(row, version) {
   const nums = [row.adult_qty, row.child_qty, row.guest_qty, row.member_qty, row.member_price_cents, row.guest_price_cents, row.amount_cents, row.snapshot_amount].map(Number);
   if (nums.some(n => !Number.isSafeInteger(n) || n < 0 || n > MAX_QUANTITY) ||
       nums[0] + nums[1] !== nums[3] || nums[6] !== nums[7] ||
       (nums[0] + nums[1]) * nums[4] + nums[2] * nums[5] !== nums[6] ||
-      row.expires_at != null || row.stripe_session_id != null) throw new Error('Pedido manual incoherente.');
+      row.expires_at != null || row.stripe_session_id != null || row.card_attempt_order_id != null || Number(row.stripe_payment) !== 0 ||
+      !['transfer', 'bizum'].includes(row.payment_method) || typeof row.payment_destination !== 'string' || row.payment_destination.length > 255 ||
+      (row.payment_method === 'bizum' && !row.payment_destination.trim())) throw new HttpError(409, 'El pedido manual requiere revisión.');
+  // La UI v3 presenta como transferencia al IBAN fijo. No mostrar Bizum ni
+  // destinos históricos desconocidos como si se supiera que eran ese IBAN.
+  if (version === 3 && (row.payment_method !== 'transfer' || row.payment_destination !== TRANSFER_DESTINATION)) {
+    throw new HttpError(409, 'Este pedido requiere una versión actualizada de la página de eventos.');
+  }
   return { id: Number(row.id), eventId: Number(row.event_id), status: row.status,
     adultQty: Number(row.adult_qty), childQty: Number(row.child_qty), guestQty: Number(row.guest_qty),
     memberPriceCents: Number(row.member_price_cents), guestPriceCents: Number(row.guest_price_cents),
-    amountCents: Number(row.amount_cents), requestKey: row.request_key, createdAt: row.created_at };
+    amountCents: Number(row.amount_cents), requestKey: row.request_key, createdAt: row.created_at,
+    ...(version === 4 ? { paymentMethod: row.payment_method, paymentDestination: row.payment_destination } : {}) };
 }
 const manualOrderSelect = `SELECT t.id, t.event_id, t.family_id, t.status, t.member_qty, t.guest_qty, t.amount_cents, t.created_at, t.expires_at, t.stripe_session_id,
-  m.request_key, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount
-  FROM event_manual_orders m JOIN ticket_orders t ON t.id = m.order_id AND t.family_id = m.family_id`;
+  m.request_key, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount,
+  p.method AS payment_method, p.destination AS payment_destination, a.order_id AS card_attempt_order_id,
+  EXISTS(SELECT 1 FROM payments sp WHERE sp.ticket_order_id = t.id AND sp.provider = 'stripe') AS stripe_payment
+  FROM event_manual_orders m JOIN ticket_orders t ON t.id = m.order_id AND t.family_id = m.family_id
+  LEFT JOIN event_manual_payment_details p ON p.order_id = t.id LEFT JOIN event_card_attempts a ON a.order_id = t.id`;
 
-router.get('/member/events/orders/v3', privateNoStore, requireUser, route(async (req, res) => {
+router.get(['/member/events/orders/v3', '/member/events/orders/v4'], privateNoStore, requireUser, route(async (req, res) => {
   const family = familyId(req), identity = expectedIdentity(req);
+  const version = req.path.endsWith('/v4') ? 4 : 3;
   const orders = await transaction(db, async conn => {
     const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
     if (!families[0] || !['active', 'pending'].includes(families[0].status)) throw sessionChanged();
     await checkLockedIdentity(conn, req, identity);
     const [rows] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? ORDER BY t.id DESC`, [family]);
-    return rows.map(manualOrder);
+    return rows.map(row => manualOrder(row, version));
   });
   res.json({ ok: true, identity, orders });
 }));
 
 // La clave representa UNA intención concreta. Su reutilización con otras
 // cantidades o evento se rechaza; reintentar la misma petición es idempotente.
-router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, route(async (req, res) => {
+router.post(['/member/events/:id/orders/manual/v3', '/member/events/:id/orders/manual/v4'], privateNoStore, requireUser, route(async (req, res) => {
   const id = positiveId(req.params.id), family = familyId(req), identity = expectedIdentity(req), body = req.body;
+  const version = req.path.endsWith('/v4') ? 4 : 3;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(k => !['requestKey', 'adultQty', 'childQty', 'guestQty', 'expectedMemberPriceCents', 'expectedGuestPriceCents'].includes(k))) throw new HttpError(400, 'Datos del pedido no válidos.');
+      Object.keys(body).some(k => !['requestKey', 'adultQty', 'childQty', 'guestQty', 'expectedMemberPriceCents', 'expectedGuestPriceCents', ...(version === 4 ? ['method', 'expectedPaymentDestination'] : [])].includes(k))) throw new HttpError(400, 'Datos del pedido no válidos.');
+  const method = version === 3 ? 'transfer' : body.method;
+  if (!['transfer', 'bizum'].includes(method)) throw new HttpError(400, 'El método de pago no es válido.');
+  const expectedDestination = body.expectedPaymentDestination;
+  if (expectedDestination !== undefined && (typeof expectedDestination !== 'string' || expectedDestination.length > 255 || /[\x00-\x1f\x7f-\x9f]/u.test(expectedDestination))) throw new HttpError(400, 'El destino de pago esperado no es válido.');
   const requestKey = body.requestKey;
   if (typeof requestKey !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(requestKey)) throw new HttpError(400, 'Clave del pedido no válida.');
   const adultQty = integer(body.adultQty, 'La cantidad de adultos', 0, MAX_QUANTITY);
@@ -393,24 +459,31 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
   const expectedMemberPriceCents = integer(body.expectedMemberPriceCents, 'El precio familiar esperado', 0, MAX_QUANTITY);
   const expectedGuestPriceCents = integer(body.expectedGuestPriceCents, 'El precio de invitado esperado', 0, MAX_QUANTITY);
   const memberQty = adultQty + childQty;
-  if (memberQty + guestQty === 0) throw new HttpError(400, 'Indica al menos una entrada.');
+  if (memberQty + guestQty === 0 || memberQty > MAX_QUANTITY || memberQty + guestQty > MAX_QUANTITY) throw new HttpError(400, 'Indica cantidades de entradas válidas.');
   let queuedNotices = null;
   const result = await transaction(db, async conn => {
     const event = await lockEvent(conn, id, false);
     await lockFamily(conn, family);
     await checkLockedIdentity(conn, req, identity);
-    const [previous] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? AND m.request_key = ?`, [family, requestKey]);
+    const [previous] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? AND m.request_key = ? FOR UPDATE`, [family, requestKey]);
     if (previous.length) {
       const row = previous[0];
       if (previous.length !== 1 || Number(row.event_id) !== id || Number(row.adult_qty) !== adultQty ||
           Number(row.child_qty) !== childQty || Number(row.guest_qty) !== guestQty || Number(row.member_price_cents) !== expectedMemberPriceCents ||
-          Number(row.guest_price_cents) !== expectedGuestPriceCents || Number(row.amount_cents) !== Number(row.snapshot_amount)) {
+          Number(row.guest_price_cents) !== expectedGuestPriceCents || Number(row.amount_cents) !== Number(row.snapshot_amount) ||
+          row.payment_method !== method || (expectedDestination !== undefined && row.payment_destination !== expectedDestination)) {
         throw new HttpError(409, 'Esta clave ya corresponde a otro pedido; revisa tus pedidos.');
       }
-      return { order: manualOrder(row), replay: true };
+      return { order: manualOrder(row, version), replay: true };
     }
     if (!event.published) throw new HttpError(404, 'Evento no encontrado.');
     if (Number(event.tickets_enabled) !== 1 || Number(event.price_confirmed) !== 1) throw new HttpError(422, 'La venta o los precios de este evento aún no están confirmados.');
+    await assertPaymentConfigSchema(conn);
+    const config = await lockedPaymentConfig(conn, id);
+    validatePaymentConfig(config, event.tickets_enabled);
+    if (Number(config[method === 'transfer' ? 'transfer_allowed' : 'bizum_allowed']) !== 1) throw new HttpError(422, 'El método de pago seleccionado no está habilitado para este evento.');
+    const destination = method === 'transfer' ? TRANSFER_DESTINATION : config.bizum_destination;
+    if (expectedDestination !== undefined && destination !== expectedDestination) throw new HttpError(422, 'El destino de pago ha cambiado. Actualiza el evento y revísalo.');
     // Distintas pestañas pueden perder una clave antes de recibir la respuesta.
     // No crear otro pedido pendiente o por revisar, tampoco cambiando de método.
     const [open] = await conn.execute(`SELECT t.id FROM ticket_orders t
@@ -421,16 +494,13 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     const guestPriceCents = integer(Number(event.guest_price_cents), 'El precio de invitado', 0, MAX_QUANTITY);
     if (memberPriceCents !== expectedMemberPriceCents || guestPriceCents !== expectedGuestPriceCents) throw new HttpError(422, 'Los precios han cambiado. Actualiza el evento y revisa el importe.');
     const amountCents = memberQty * memberPriceCents + guestQty * guestPriceCents;
-    if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > MAX_QUANTITY) throw new HttpError(422, 'El importe no permite un pedido por transferencia; consulta con administración.');
+    if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > MAX_QUANTITY) throw new HttpError(422, 'El importe no permite un pedido manual; consulta con administración.');
     const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
     const [booked] = await conn.execute(`SELECT COALESCE(SUM(member_qty), 0) AS n FROM ticket_orders
       WHERE event_id = ? AND family_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
     if (Number(booked[0].n) + memberQty > Number(limits[0].n)) throw new HttpError(422, 'Superas el límite familiar incluyendo pedidos pendientes y pagados.');
-    if (event.capacity != null) {
-      const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
-      if (Number(occupied[0].n) + memberQty + guestQty > Number(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas para este pedido.');
-    }
+    const occupied = await eventOccupancy(conn, id);
+    if (event.capacity != null && occupied + BigInt(memberQty + guestQty) > BigInt(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas para este pedido.');
     await prepareManualOrderDetails(conn);
     const notices = await prepareEventNotices(conn);
     await requireEventUpcoming(conn, id);
@@ -440,6 +510,9 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     await conn.execute(`INSERT INTO event_manual_orders
       (order_id, family_id, request_key, adult_qty, child_qty, member_price_cents, guest_price_cents, amount_cents)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [orderId, family, requestKey, adultQty, childQty, memberPriceCents, guestPriceCents, amountCents]);
+    await conn.execute('INSERT INTO event_manual_payment_details (order_id, method, destination) VALUES (?, ?, ?)', [orderId, method, destination]);
+    const [paymentSnapshot] = await conn.execute('SELECT method, destination FROM event_manual_payment_details WHERE order_id = ? FOR UPDATE', [orderId]);
+    if (paymentSnapshot.length !== 1 || paymentSnapshot[0].method !== method || paymentSnapshot[0].destination !== destination) throw new Error('No se pudo verificar el método del pedido.');
     try {
       await conn.execute('INSERT INTO event_ticket_order_details (order_id, adult_qty, child_qty, guest_qty) VALUES (?, ?, ?, ?)',
         [orderId, adultQty, childQty, guestQty]);
@@ -451,7 +524,8 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     await conn.execute('INSERT INTO event_ticket_deliveries (order_id, delivered, delivered_at, delivered_by) VALUES (?, 0, NULL, NULL)', [orderId]);
     await notices.enqueueEventNotice(conn, { eventId: id, orderId, familyId: family, userId: identity.userId, kind: 'pending' });
     queuedNotices = notices;
-    return { order: { id: orderId, eventId: id, status: 'pending', adultQty, childQty, guestQty, memberPriceCents, guestPriceCents, amountCents, requestKey }, replay: false };
+    return { order: { id: orderId, eventId: id, status: 'pending', adultQty, childQty, guestQty, memberPriceCents, guestPriceCents, amountCents, requestKey,
+      ...(version === 4 ? { paymentMethod: method, paymentDestination: destination } : {}) }, replay: false };
   }).finally(() => kickNoticesSafely(queuedNotices));
   res.status(result.replay ? 200 : 201).json({ ok: true, identity, ...result });
 }));
@@ -478,11 +552,8 @@ router.post('/member/events/:id/checkout', requireStripeConfig, requireUser, rou
     if (memberQty > 0 && Number(familyOrders[0].n) + memberQty > Number(limits[0].n)) {
       throw new HttpError(409, 'Superas el número de entradas de socio disponibles para tu unidad familiar.');
     }
-    if (event.capacity != null) {
-      const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
-      if (Number(occupied[0].n) + memberQty + guestQty > Number(event.capacity)) throw new HttpError(409, 'No quedan suficientes plazas.');
-    }
+    const occupied = await eventOccupancy(conn, id);
+    if (event.capacity != null && occupied + BigInt(memberQty + guestQty) > BigInt(event.capacity)) throw new HttpError(409, 'No quedan suficientes plazas.');
     const amount = memberQty * Number(event.member_price_cents) + guestQty * Number(event.guest_price_cents);
     if (!Number.isSafeInteger(amount) || amount < 50 || amount > MAX_STRIPE_AMOUNT) {
       throw new HttpError(400, 'El importe no permite un pago con tarjeta; consulta con administración.');
@@ -515,24 +586,43 @@ router.post('/member/events/:id/checkout', requireStripeConfig, requireUser, rou
 }));
 
 router.get('/admin/events', requireAdmin, route(async (_req, res) => {
-  const [events] = await db.execute("SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at FROM events e ORDER BY e.starts_at DESC, e.id DESC");
-  res.json({ ok: true, events });
+  const [events] = await db.execute(`SELECT e.*, p.event_id AS payment_config_id, p.transfer_allowed, p.bizum_allowed, p.bizum_destination, p.public_cartero,
+    DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at FROM events e
+    LEFT JOIN event_payment_config p ON p.event_id = e.id ORDER BY e.starts_at DESC, e.id DESC`);
+  res.json({ ok: true, events: events.map(eventWithPayment) });
 }));
 
 router.post('/admin/events', requireAdmin, route(async (req, res) => {
-  const fields = eventFields(req.body, true);
+  const fields = eventFields(req.body, true), config = paymentFields(req.body, true);
+  validatePaymentConfig(config, fields.tickets_enabled);
   const keys = Object.keys(fields);
-  const [result] = await db.execute(`INSERT INTO events (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`, Object.values(fields));
-  res.status(201).json({ ok: true, id: Number(result.insertId) });
+  let id;
+  try {
+    id = await transaction(db, async conn => {
+      await assertPaymentConfigSchema(conn);
+      const [result] = await conn.execute(`INSERT INTO events (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`, Object.values(fields));
+      const eventId = positiveId(result.insertId);
+      await conn.execute(`INSERT INTO event_payment_config (event_id, transfer_allowed, bizum_allowed, bizum_destination, public_cartero)
+        VALUES (?, ?, ?, ?, ?)`, [eventId, config.transfer_allowed, config.bizum_allowed, config.bizum_destination, config.public_cartero]);
+      return eventId;
+    });
+  } catch (error) {
+    if (error?.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'Ya hay un evento público habilitado.');
+    throw error;
+  }
+  res.status(201).json({ ok: true, id });
 }));
 
 router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
   const id = positiveId(req.params.id);
-  const fields = eventFields(req.body, false);
-  const keys = Object.keys(fields);
-  if (!keys.length) throw new HttpError(400, 'No hay campos del evento para actualizar.');
-  await transaction(db, async conn => {
-    await lockEvent(conn, id, false);
+  const fields = eventFields(req.body, false), changes = paymentFields(req.body, false);
+  const keys = Object.keys(fields), paymentKeys = Object.keys(changes);
+  if (!keys.length && !paymentKeys.length) throw new HttpError(400, 'No hay campos del evento para actualizar.');
+  try { await transaction(db, async conn => {
+    await assertPaymentConfigSchema(conn);
+    const event = await lockEvent(conn, id, false);
+    const config = { ...await lockedPaymentConfig(conn, id), ...changes };
+    validatePaymentConfig(config, fields.tickets_enabled ?? event.tickets_enabled);
     if (fields.starts_at != null) {
       const [same] = await conn.execute('SELECT (starts_at = ?) AS same_date FROM events WHERE id = ?', [fields.starts_at, id]);
       if (Number(same[0]?.same_date) !== 1) {
@@ -540,13 +630,16 @@ router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
         if (pendingCards.length) throw new HttpError(409, 'No se puede cambiar la fecha mientras haya pagos de tarjeta abiertos o en revisión.');
       }
     }
-    if (fields.capacity != null) {
-      const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
-      if (Number(occupied[0].n) > fields.capacity) throw new HttpError(409, 'El aforo es inferior a las plazas pagadas o reservadas.');
+    if (Object.hasOwn(fields, 'capacity')) {
+      const occupied = await eventOccupancy(conn, id);
+      if (fields.capacity != null && occupied > BigInt(fields.capacity)) throw new HttpError(409, 'El aforo es inferior a las plazas pagadas o reservadas.');
     }
-    await conn.execute(`UPDATE events SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(fields), id]);
-  });
+    if (keys.length) await conn.execute(`UPDATE events SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(fields), id]);
+    if (paymentKeys.length) await conn.execute(`UPDATE event_payment_config SET ${paymentKeys.map(k => `${k} = ?`).join(', ')} WHERE event_id = ?`, [...Object.values(changes), id]);
+  }); } catch (error) {
+    if (error?.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'Ya hay un evento público habilitado.');
+    throw error;
+  }
   res.json({ ok: true });
 }));
 
@@ -674,14 +767,18 @@ router.post('/admin/events/:id/orders/:orderId/verify-manual/v1', privateNoStore
     const [admins] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [adminId]);
     if (!admins[0] || !admins[0].active || admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== adminId) throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
     const [rows] = await conn.execute(`SELECT t.id, t.event_id, t.family_id, t.member_qty, t.guest_qty, t.amount_cents, t.status,
-      t.expires_at, t.stripe_session_id, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount
+      t.expires_at, t.stripe_session_id, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount,
+      p.method AS payment_method, p.destination AS payment_destination
       FROM ticket_orders t JOIN event_manual_orders m ON m.order_id = t.id AND m.family_id = t.family_id
+      LEFT JOIN event_manual_payment_details p ON p.order_id = t.id
       WHERE t.id = ? AND t.event_id = ? FOR UPDATE`, [orderId, id]);
     const order = rows[0];
     if (rows.length !== 1 || Number(order.family_id) !== family) throw new HttpError(404, 'Pedido manual no encontrado.');
     await requireNoCardAttempt(conn, orderId);
     const calculated = (Number(order.adult_qty) + Number(order.child_qty)) * Number(order.member_price_cents) + Number(order.guest_qty) * Number(order.guest_price_cents);
-    if (order.stripe_session_id != null || order.expires_at != null || Number(order.member_qty) !== Number(order.adult_qty) + Number(order.child_qty) ||
+    if (order.stripe_session_id != null || order.expires_at != null || !['transfer', 'bizum'].includes(order.payment_method) ||
+        typeof order.payment_destination !== 'string' || (order.payment_method === 'bizum' && !order.payment_destination.trim()) ||
+        Number(order.member_qty) !== Number(order.adult_qty) + Number(order.child_qty) ||
         Number(order.amount_cents) !== Number(order.snapshot_amount) || calculated !== amountCents || Number(order.amount_cents) !== amountCents) {
       throw new HttpError(409, 'El pedido o el importe no coinciden; requiere revisión manual.');
     }
@@ -773,8 +870,10 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
     [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
       m.adult_qty AS adultQty, m.child_qty AS childQty, m.member_price_cents AS memberPriceCents,
       m.guest_price_cents AS guestPriceCents, CASE WHEN m.order_id IS NULL THEN NULL ELSE 'manual' END AS orderMethod,
+      p.method AS paymentMethod, p.destination AS paymentDestination,
       (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
       FROM ticket_orders t JOIN families f ON f.id = t.family_id LEFT JOIN event_manual_orders m ON m.order_id = t.id
+      LEFT JOIN event_manual_payment_details p ON p.order_id = t.id
       WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
   } catch (error) {
     if (!(error?.code === 'ER_NO_SUCH_TABLE' && /^Table '[^']+\.event_manual_orders' doesn't exist$/i.test(error.sqlMessage || ''))) throw error;
@@ -842,6 +941,8 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
     const quantitiesMatch = row => Number(row.adult_qty) + Number(row.child_qty) === Number(order.member_qty) && Number(row.guest_qty) === Number(order.guest_qty);
     const detailMismatch = Boolean(attempt && (!quantitiesMatch(attempt) || (detail && (!quantitiesMatch(detail) ||
       ['adult_qty', 'child_qty', 'guest_qty'].some(key => Number(attempt[key]) !== Number(detail[key]))))));
+    const manualSnapshotValid = order.orderMethod === 'manual' && !stripeEvidence && ['transfer', 'bizum'].includes(order.paymentMethod) &&
+      typeof order.paymentDestination === 'string' && (order.paymentMethod !== 'bizum' || Boolean(order.paymentDestination.trim()));
     // El intento guarda cantidades explícitas; no se extrapolan a pedidos
     // anteriores sin intento ni se mezclan registros de identidad incoherente.
     const known = detail || (attempt && !methodMismatch ? attempt : null);
@@ -852,6 +953,8 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
       guestQty: known ? known.guest_qty : order.guest_qty,
       // La evidencia de tarjeta prevalece aunque haya datos manuales contradictorios.
       orderMethod: stripeEvidence ? 'card' : order.orderMethod === 'manual' ? 'manual' : null,
+      paymentMethod: manualSnapshotValid ? order.paymentMethod : null,
+      paymentDestination: manualSnapshotValid ? order.paymentDestination : null,
       cardAttemptState: attempt?.state ?? null, cardAttemptReason: attempt?.review_reason ?? null,
       cardAttemptMismatch: methodMismatch || detailMismatch,
       ticketsDelivered, deliveredAt: ticketsDelivered ? delivery.delivered_at : null };

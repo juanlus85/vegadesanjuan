@@ -364,6 +364,10 @@ function ProofUpload({ targetType, targetId, identity, canUpload, onSessionError
 }
 
 type ManualIntent = { requestKey: string; adultQty: number; childQty: number; guestQty: number; expectedMemberPriceCents: number; expectedGuestPriceCents: number };
+type PaymentMethod = 'transfer' | 'bizum';
+const TRANSFER_DESTINATION = 'ES22 0081 0265 9800 0147 6850';
+// Las solicitudes v3 guardadas no tienen método: eran por transferencia.
+type ManualOrderIntent = ManualIntent & { method?: PaymentMethod; expectedPaymentDestination?: string };
 type CardIntent = { userId: number; familyId: number; eventId: number; draft: ManualIntent };
 type CardOrder = { id: number; eventId: number; requestKey: string; adultQty: number; childQty: number; guestQty: number; memberPriceCents: number; guestPriceCents: number; amountCents: number; state: string; orderStatus: string; reviewReason: string | null; url: string | null };
 // Una señal positiva solo significa que las comprobaciones locales pasaron;
@@ -440,9 +444,11 @@ function CardHistoryRows({ orders, events }: { orders: CardHistoryOrder[]; event
     </div>;
   })}</>;
 }
-type ManualOrder = { id: number; eventId: number; requestKey: string; status: string; adultQty: number; childQty: number; guestQty: number; memberPriceCents: number; guestPriceCents: number; amountCents: number };
-const validManualOrder = (v: any): v is ManualOrder => !!v && Number.isSafeInteger(v.id) && v.id > 0 && Number.isSafeInteger(v.eventId) && v.eventId > 0 &&
+type BaseManualOrder = { id: number; eventId: number; requestKey: string; status: string; adultQty: number; childQty: number; guestQty: number; memberPriceCents: number; guestPriceCents: number; amountCents: number };
+type ManualOrder = BaseManualOrder & { paymentMethod: PaymentMethod | null; paymentDestination: string | null };
+const validBaseManualOrder = (v: any): v is BaseManualOrder => !!v && Number.isSafeInteger(v.id) && v.id > 0 && Number.isSafeInteger(v.eventId) && v.eventId > 0 &&
   typeof v.status === 'string' && typeof v.requestKey === 'string' && [v.adultQty, v.childQty, v.guestQty, v.memberPriceCents, v.guestPriceCents, v.amountCents].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 4294967295);
+const validManualOrder = (v: any): v is ManualOrder => validBaseManualOrder(v) && ((v as ManualOrder).paymentMethod === null || (v as ManualOrder).paymentMethod === 'transfer' || (v as ManualOrder).paymentMethod === 'bizum') && ((v as ManualOrder).paymentDestination === null || typeof (v as ManualOrder).paymentDestination === 'string');
 
 // Los pedidos propios no dependen de que el evento siga publicado o admita compras.
 function MemberOrders({ identity, events, revision, onSessionError }: { identity: Identity; events: Entity[]; revision: number; onSessionError: (status: number, text: string) => void }) {
@@ -462,7 +468,7 @@ function MemberOrders({ identity, events, revision, onSessionError }: { identity
     setLoading(true); setError('');
     void (async () => {
       try {
-        const result = await familyApi('/api/member/events/orders/v3', identity);
+        const result = await familyApi('/api/member/events/orders/v4', identity);
         if (!current()) return;
         if (!Array.isArray(result.orders) || result.orders.some((row: unknown) => !validManualOrder(row))) throw new Error('Respuesta de pedidos incompleta.');
         const auth = await api('/api/auth/me', { cache: 'no-store' });
@@ -480,17 +486,18 @@ function MemberOrders({ identity, events, revision, onSessionError }: { identity
     return () => { if (request.current === token) request.current++; };
   }, [identity.userId, identity.familyId, location.pathname, location.search, location.hash, location.key, revision, refresh, onSessionError]);
   return <section className="pv-card pv-section-gap" aria-labelledby="member-orders-title">
-    <div className="pv-card-head"><div><div className="pv-overline">TUS ENTRADAS</div><h2 id="member-orders-title">Mis pedidos por transferencia</h2></div></div>
+    <div className="pv-card-head"><div><div className="pv-overline">TUS ENTRADAS</div><h2 id="member-orders-title">Mis pedidos manuales</h2></div></div>
     <p className="pv-note">Estos pedidos se muestran aunque el evento ya no esté publicado o no admita nuevas compras. Un pedido pendiente no acredita un pago.</p>
     <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={loading} onClick={() => setRefresh(n => n + 1)}>{loading ? 'Consultando pedidos…' : 'Actualizar mis pedidos'}</button>
     {error && <p className="pv-note" role="alert">{error}</p>}
-    {orders && !orders.length && <p className="pv-note">No hay pedidos por transferencia.</p>}
+    {orders && !orders.length && <p className="pv-note">No hay pedidos manuales.</p>}
     {orders?.map(order => {
       const event = events.find(item => Number(item.id) === order.eventId);
       const title = typeof event?.title === 'string' && event.title.trim() ? event.title : `Evento #${order.eventId}`;
       return <div key={order.id} className="pv-payment-choice"><strong>Pedido #{order.id} · {order.status === 'paid' ? 'Pago verificado' : order.status === 'pending' ? 'Pendiente de verificación' : statusText(order.status)}</strong>
         <p>{title} · {order.adultQty} adultos familiares, {order.childQty} niños familiares, {order.guestQty} invitados · {money(order.amountCents)}</p>
-        {order.status === 'pending' && <p>Transferencia a ES22 0081 0265 9800 0147 6850. Concepto: pedido #{order.id}, {title} y nombre del titular o dirección. Importe: {money(order.amountCents)}. Administración debe verificarlo.</p>}
+        <p>Método registrado: {order.paymentMethod === 'transfer' ? 'Transferencia' : order.paymentMethod === 'bizum' ? 'Bizum' : 'No consta'}. Destino registrado en el pedido: {order.paymentDestination?.trim() ? order.paymentDestination : 'No consta; consulta con administración'}.</p>
+        {order.status === 'pending' && <p>Concepto: pedido #{order.id}, {title} y nombre del titular o dirección. Importe: {money(order.amountCents)}. Comprueba los datos registrados del pedido; administración debe verificar el ingreso.</p>}
         <ProofUpload key={`${identity.userId}:${identity.familyId}:${order.id}`} targetType="ticket_order" targetId={order.id} identity={identity} canUpload={order.status === 'pending'} onSessionError={onSessionError} />
       </div>;
     })}
@@ -528,21 +535,21 @@ function MemberCardHistory({ identity, events, revision, onSessionError }: { ide
     {orders && <CardHistoryRows orders={orders} events={events} />}
   </section>;
 }
-function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, memberPrice, guestPrice, canOrder, onSessionError, onOrdersChanged }: {
+function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, memberPrice, guestPrice, transferAllowed, bizumAllowed, bizumDestination, canOrder, onSessionError, onOrdersChanged }: {
   eventId: number; title: string; identity: Identity; memberLimit: number; memberBooked: number; memberPrice: number; guestPrice: number;
+  transferAllowed: boolean; bizumAllowed: boolean; bizumDestination: string;
   canOrder: boolean; onSessionError: (status: number, text: string) => void; onOrdersChanged: () => void;
 }) {
   const location = useLocation();
   const [orders, setOrders] = useState<ManualOrder[] | null>(null);
-  const [intent, setIntent] = useState<ManualIntent | null>(null);
+  const [intent, setIntent] = useState<ManualOrderIntent | null>(null);
   const [storageError, setStorageError] = useState(false);
-  const [method, setMethod] = useState<'transfer' | 'card'>('transfer');
+  const bizumUsable = bizumAllowed && !!bizumDestination.trim();
+  const [method, setMethod] = useState<PaymentMethod | ''>(() => transferAllowed ? 'transfer' : bizumUsable ? 'bizum' : '');
   const [cardIntent, setCardIntent] = useState<CardIntent | null>(null);
   const [cardOrder, setCardOrder] = useState<CardOrder | null>(null);
   const [cardChecked, setCardChecked] = useState(false);
   const [cardMarkerProblem, setCardMarkerProblem] = useState(false);
-  const [cardStorageAvailable, setCardStorageAvailable] = useState(false);
-  const [eventCardAvailable, setEventCardAvailable] = useState(false);
   const [cardHistory, setCardHistory] = useState<CardHistoryOrder[] | null>(null);
   const [cardHistoryLoading, setCardHistoryLoading] = useState(true);
   const [cardHistoryUnavailable, setCardHistoryUnavailable] = useState(false);
@@ -552,6 +559,11 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
   const [adult, setAdult] = useState(''); const [child, setChild] = useState(''); const [guest, setGuest] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [accepted, setAccepted] = useState(false); const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  useEffect(() => {
+    if ((method === 'transfer' && transferAllowed) || (method === 'bizum' && bizumUsable) || (!method && !transferAllowed && !bizumUsable)) return;
+    setMethod(transferAllowed ? 'transfer' : bizumUsable ? 'bizum' : ''); setAccepted(false);
+  }, [method, transferAllowed, bizumUsable]);
+  useEffect(() => { setAccepted(false); }, [bizumDestination]);
   const alive = useRef(false), working = useRef(false), generation = useRef(0), fileInput = useRef<HTMLInputElement | null>(null), cardBlock = useRef(false);
   const historyRequest = useRef(0);
   const storageKey = `event-manual-order:${identity.userId}:${identity.familyId}:${eventId}`;
@@ -580,18 +592,20 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
   const quantities = previewValues.every(v => /^(0|[1-9]\d*)$/.test(v) && validNumber(Number(v))) ? previewValues.map(Number) : null;
   const total = quantities ? quantities[0] + quantities[1] + quantities[2] : null;
   const preview = quantities ? (quantities[0] + quantities[1]) * memberPrice + quantities[2] * guestPrice : null;
-  const validIntent = (v: any): v is ManualIntent => !!v && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v.requestKey) &&
-    [v.adultQty, v.childQty, v.guestQty, v.expectedMemberPriceCents, v.expectedGuestPriceCents].every(validNumber);
+  const validIntent = (v: any): v is ManualOrderIntent => !!v && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v.requestKey) &&
+    [v.adultQty, v.childQty, v.guestQty, v.expectedMemberPriceCents, v.expectedGuestPriceCents].every(validNumber) && (v.method === undefined || v.method === 'transfer' || v.method === 'bizum') &&
+    (v.expectedPaymentDestination === undefined || (typeof v.expectedPaymentDestination === 'string' && v.expectedPaymentDestination.length <= 255 && !/[\x00-\x1f\x7f-\x9f]/u.test(v.expectedPaymentDestination)));
   const assertCurrent = (request: number) => { if (!alive.current || request !== generation.current) throw new ViewInvalidated(); };
   const clearFile = () => { setFile(null); if (fileInput.current) fileInput.current.value = ''; };
   const readOrders = async (request: number) => {
-    const data = await familyApi('/api/member/events/orders/v3', identity);
+    const data = await familyApi('/api/member/events/orders/v4', identity);
     assertCurrent(request);
     if (!Array.isArray(data.orders) || data.orders.some((order: unknown) => !validManualOrder(order))) throw new Error('Respuesta de pedidos incompleta.');
     return (data.orders as ManualOrder[]).filter(order => order.eventId === eventId);
   };
-  const matches = (order: ManualOrder, draft: ManualIntent) => order.requestKey === draft.requestKey && order.adultQty === draft.adultQty && order.childQty === draft.childQty && order.guestQty === draft.guestQty &&
+  const baseMatches = (order: BaseManualOrder, draft: ManualIntent) => order.requestKey === draft.requestKey && order.adultQty === draft.adultQty && order.childQty === draft.childQty && order.guestQty === draft.guestQty &&
     order.memberPriceCents === draft.expectedMemberPriceCents && order.guestPriceCents === draft.expectedGuestPriceCents && order.amountCents === (draft.adultQty + draft.childQty) * draft.expectedMemberPriceCents + draft.guestQty * draft.expectedGuestPriceCents;
+  const matches = (order: ManualOrder, draft: ManualOrderIntent) => baseMatches(order, draft) && (draft.method ? order.paymentMethod === draft.method && !!order.paymentDestination?.trim() && (draft.expectedPaymentDestination === undefined || draft.expectedPaymentDestination === order.paymentDestination) : order.paymentMethod === null || order.paymentMethod === 'transfer');
   const reload = async () => {
     if (working.current || !alive.current) return;
     const request = generation.current;
@@ -617,7 +631,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
   };
   useClientLayoutEffect(() => {
     alive.current = true; generation.current++; working.current = false;
-    setEventCardAvailable(false); setMethod('transfer'); setAccepted(false); setConfirmCardRemoval(false); setCardHistory(null); setCardHistoryUnavailable(false); setCardHistoryConfirmed(false);
+    setAccepted(false); setConfirmCardRemoval(false); setCardHistory(null); setCardHistoryUnavailable(false); setCardHistoryConfirmed(false);
     return () => { alive.current = false; generation.current++; historyRequest.current++; working.current = false; };
   }, [eventId, identity.userId, identity.familyId, location.pathname, location.search, location.hash, location.key]);
   useEffect(() => { void reload(); }, [eventId, identity.userId, identity.familyId, location.pathname, location.search, location.hash, location.key]);
@@ -630,7 +644,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
     }).catch(error => {
       if (!alive.current || request !== generation.current || token !== historyRequest.current) return;
       if (error instanceof ApiError && [401,403,409].includes(error.status)) onSessionError(error.status,error.message);
-      else { setCardHistoryUnavailable(true); setMethod('transfer'); setAccepted(false); }
+      else { setCardHistoryUnavailable(true); setAccepted(false); }
     }).finally(() => { if (alive.current && request === generation.current && token === historyRequest.current) setCardHistoryLoading(false); });
     return () => { if (token === historyRequest.current) historyRequest.current++; };
   }, [eventId, identity.userId, identity.familyId, location.pathname, location.search, location.hash, location.key, cardHistoryRefresh]);
@@ -652,7 +666,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
   useClientLayoutEffect(() => {
     const update = () => {
       const result = inspectCardMarker();
-      setCardStorageAvailable(result.available); setCardChecked(true);
+      setCardChecked(true);
       if (!result.available) {
         // No perder una protección ya observada si el almacenamiento deja de funcionar.
         if (cardBlock.current) setCardMarkerProblem(true);
@@ -680,29 +694,6 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
     const actual = viewIdentity(auth.user, auth.family);
     if (actual.userId !== identity.userId || actual.familyId !== identity.familyId) throw new ApiError(changedSession, 409);
   };
-  const readCardAvailability = async (request: number) => {
-    await verifyCardSession(request);
-    const data = await familyApi('/api/member/events/card-orders/v1/availability', identity, { redirect: 'error' });
-    assertCurrent(request);
-    if (typeof data.available !== 'boolean') throw new Error('Respuesta de disponibilidad incompleta.');
-    await verifyCardSession(request);
-    return data.available === true;
-  };
-  useEffect(() => {
-    const request = generation.current;
-    setEventCardAvailable(false);
-    void (async () => {
-      try {
-        const available = await readCardAvailability(request);
-        assertCurrent(request); setEventCardAvailable(available);
-        if (!available) { setMethod('transfer'); setAccepted(false); }
-      } catch (error) {
-        if (!alive.current || request !== generation.current || error instanceof ViewInvalidated) return;
-        setEventCardAvailable(false); setMethod('transfer'); setAccepted(false);
-        if (error instanceof ApiError && [401, 403, 409].includes(error.status)) onSessionError(error.status, error.message);
-      }
-    })();
-  }, [eventId, identity.userId, identity.familyId, location.pathname, location.search, location.hash, location.key]);
   const inspectCard = async (marker: CardIntent, request: number) => {
     await verifyCardSession(request);
     const data = await familyApi(`/api/member/events/${eventId}/card-orders/v1/${encodeURIComponent(marker.draft.requestKey)}`, identity, { redirect: 'error' });
@@ -723,30 +714,6 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       if (!alive.current || request !== generation.current || error instanceof ViewInvalidated) return;
       if (error instanceof ApiError && [401, 403, 409].includes(error.status)) onSessionError(error.status, `${error.message} El intento podría existir; consulta con administración antes de repetirlo.`);
       else setMessage('No se puede confirmar el intento de tarjeta. Una consulta sin resultado no demuestra que no exista; no crees otro pedido ni cambies de método. Contacta con administración.');
-    } finally { if (alive.current && request === generation.current) { working.current = false; setBusy(false); } }
-  };
-  const openCard = async () => {
-    if (working.current || !alive.current || !cardIntent || cardIntent.userId !== identity.userId || !cardHistory || cardHistoryLoading || cardHistoryUnavailable) return;
-    const request = generation.current; working.current = true; setBusy(true); setMessage('');
-    try {
-      try {
-        const fresh = (await fetchCardHistory(identity)).filter(row => row.eventId === eventId);
-        assertCurrent(request); setCardHistory(fresh);
-      } catch (error) {
-        if (error instanceof ViewInvalidated || (error instanceof ApiError && [401, 403, 409].includes(error.status))) throw error;
-        assertCurrent(request);
-        setCardHistoryUnavailable(true); setCardHistoryConfirmed(false); setMethod('transfer'); setAccepted(false);
-        setMessage('No se puede comprobar el historial de tarjeta. No se ha abierto Checkout.'); return;
-      }
-      // Nunca abrir la URL almacenada en el navegador: consultar y verificar de nuevo.
-      const order = await inspectCard(cardIntent, request);
-      assertCurrent(request); setCardOrder(order);
-      if (order.state !== 'open' || order.orderStatus !== 'pending' || order.reviewReason !== null) throw new Error('La sesión ya no está abierta o requiere revisión.');
-      window.location.assign(cardCheckoutUrl(order.url));
-    } catch (error) {
-      if (!alive.current || request !== generation.current || error instanceof ViewInvalidated) return;
-      if (error instanceof ApiError && [401, 403, 409].includes(error.status)) onSessionError(error.status, `${error.message} Consulta el intento antes de repetirlo.`);
-      else setMessage('No se ha abierto Checkout. Consulta el estado del intento y contacta con administración antes de crear otro.');
     } finally { if (alive.current && request === generation.current) { working.current = false; setBusy(false); } }
   };
   const removeCardMarker = async () => {
@@ -771,7 +738,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       localStorage.removeItem(cardStorageKey);
       if (localStorage.getItem(cardStorageKey) !== null) throw new Error('No se pudo retirar el marcador.');
       cardBlock.current = false; setCardIntent(null); setCardOrder(null); setConfirmCardRemoval(false); setCardMarkerProblem(false);
-      setMethod('transfer'); setAccepted(false);
+      setAccepted(false);
       setMessage('Marcador local retirado. El pedido y su estado no se han borrado ni modificado. Comprueba tus entradas y evita pagar dos veces; un pago tardío o una disputa pueden requerir revisión.');
       setCardHistoryRefresh(n => n+1);
       onOrdersChanged();
@@ -782,48 +749,6 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       else { setCardMarkerProblem(true); setMessage('No se ha podido confirmar el estado o la retirada del marcador. No crees otro pedido ni cambies de método; contacta con administración.'); }
     } finally { if (alive.current && request === generation.current) { working.current = false; setBusy(false); } }
   };
-  const sendCard = async (draft: ManualIntent) => {
-    if (working.current || !alive.current || !eventCardAvailable || !cardStorageAvailable || cardBlock.current || !cardHistory || cardHistoryLoading || cardHistoryUnavailable || !cardHistoryConfirmed || cardHistory.some(row => !cardHistoryTerminal(row))) return;
-    const request = generation.current; working.current = true; setBusy(true); setMessage('');
-    let marked = false;
-    try {
-      await verifyCardSession(request);
-      const rows = await readOrders(request); assertCurrent(request);
-      if (rows.some(order => order.status === 'pending') || sessionStorage.getItem(storageKey) !== null || localStorage.getItem(transferMarkerKey) !== null) throw new Error('Hay una transferencia pendiente o sin confirmar.');
-      if (!await readCardAvailability(request)) { setEventCardAvailable(false); setMethod('transfer'); setAccepted(false); setMessage('La creación de sesiones de tarjeta no está disponible. Puedes utilizar transferencia si no existe otro pedido pendiente.'); return; }
-      assertCurrent(request);
-      try {
-        if (!await recheckCardHistory(request)) return;
-      } catch (error) {
-        if (error instanceof ViewInvalidated || (error instanceof ApiError && [401, 403, 409].includes(error.status))) throw error;
-        assertCurrent(request);
-        setCardHistoryUnavailable(true); setCardHistoryConfirmed(false); setMethod('transfer'); setAccepted(false);
-        setMessage('No se puede comprobar el historial. No se ha enviado la solicitud de tarjeta.'); return;
-      }
-      if (sessionStorage.getItem(storageKey) !== null || localStorage.getItem(transferMarkerKey) !== null) throw new Error('Hay una transferencia pendiente o sin confirmar.');
-      if (localStorage.getItem(cardStorageKey) !== null) throw new Error('Ya hay un intento de tarjeta.');
-      const marker: CardIntent = { userId: identity.userId, familyId: identity.familyId, eventId, draft };
-      // Se guarda antes de enviar. Un fallo de red, recarga o cierre conserva la clave.
-      const serialized = JSON.stringify(marker); localStorage.setItem(cardStorageKey, serialized);
-      if (localStorage.getItem(cardStorageKey) !== serialized) throw new Error('No se pudo guardar la protección.');
-      marked = true; cardBlock.current = true; setCardIntent(marker); clearFile();
-      const data = await familyApi(`/api/member/events/${eventId}/card-orders/v1`, identity, { ...send('POST', draft), redirect: 'error', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-      assertCurrent(request);
-      if (!validCardOrder(data.order, marker)) throw new Error('La respuesta de tarjeta no coincide con el intento.');
-      await verifyCardSession(request); assertCurrent(request); setCardOrder(data.order);
-      if (data.order.state === 'open' && data.order.orderStatus === 'pending' && data.order.reviewReason === null) window.location.assign(cardCheckoutUrl(data.order.url));
-      else setMessage('La solicitud existe, pero Checkout no está abierto. Consulta su estado antes de continuar.');
-    } catch (error) {
-      if (!alive.current || request !== generation.current || error instanceof ViewInvalidated) return;
-      const snapshot = inspectCardMarker();
-      if (snapshot.marker) setCardIntent(snapshot.marker);
-      setCardMarkerProblem(snapshot.invalid || (cardBlock.current && !snapshot.marker));
-      setCardStorageAvailable(snapshot.available);
-      if (error instanceof ApiError && [401, 403, 409].includes(error.status)) onSessionError(error.status, `${error.message} ${marked ? 'El intento podría existir; consulta su estado antes de repetirlo.' : 'No se ha enviado la solicitud de tarjeta.'}`);
-      else setMessage(marked ? 'Resultado incierto del intento de tarjeta. No crees otro pedido ni cambies de método; consulta el estado o contacta con administración.' : 'No se ha enviado la solicitud de tarjeta. Revisa los pedidos pendientes y la protección del navegador.');
-    } finally { if (alive.current && request === generation.current) { working.current = false; setBusy(false); if (marked) { setCardHistoryRefresh(n => n+1); onOrdersChanged(); } } }
-  };
-
   // Esta segunda operación no es atómica con el pedido. La marca persistente es la
   // misma que usa ProofUpload y solo se retira tras verificar la lista del destino.
   const uploadSelected = async (order: ManualOrder, selected: File, request: number): Promise<string> => {
@@ -851,7 +776,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       const rows = await readOrders(request);
       if (!rows.some(row => row.id === order.id && row.status === 'pending' && matches(row, {
         requestKey: order.requestKey, adultQty: order.adultQty, childQty: order.childQty, guestQty: order.guestQty,
-        expectedMemberPriceCents: order.memberPriceCents, expectedGuestPriceCents: order.guestPriceCents,
+        expectedMemberPriceCents: order.memberPriceCents, expectedGuestPriceCents: order.guestPriceCents, ...(order.paymentMethod ? { method: order.paymentMethod } : {}),
       }))) return 'El justificante no se ha enviado: el pedido ya no figura como pendiente. Consulta el pedido y contacta con administración.';
       const existing = await readProofs();
       assertCurrent(request);
@@ -885,20 +810,20 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       return sent ? 'El resultado de la subida es incierto. No vuelvas a enviar el archivo desde ningún dispositivo; consulta los justificantes del pedido y contacta con administración. Una lista vacía no demuestra que la subida no vaya a completarse.' : 'El justificante no se ha enviado. Consulta el pedido y sus justificantes para continuar; si el navegador no permite guardar la protección, contacta con administración.';
     }
   };
-  const sendOrder = async (draft: ManualIntent, selected: File | null, retry = false) => {
-    if (working.current || !alive.current) return;
+  const sendOrder = async (draft: ManualOrderIntent, selected: File | null, retry = false) => {
+    if (working.current || !alive.current || (!draft.method && !retry)) return;
     const cardMarker = inspectCardMarker();
     if (cardBlock.current || cardIntent || cardMarkerProblem || cardMarker.marker || cardMarker.invalid) {
       if (cardMarker.marker || cardMarker.invalid) cardBlock.current = true;
       if (cardMarker.marker) setCardIntent(cardMarker.marker);
       if (cardMarker.invalid || (cardBlock.current && !cardMarker.marker)) setCardMarkerProblem(true);
-      setMessage('Hay un intento de tarjeta sin reconciliar. Consulta su estado antes de usar transferencia.'); return;
+      setMessage('Hay un intento de tarjeta sin reconciliar. Consulta su estado antes de usar otro método.'); return;
     }
     const request = generation.current;
     working.current = true; setBusy(true); setMessage('');
     let sent = false;
     let historyChecked = false;
-    let receivedOrder: ManualOrder | null = null;
+    let receivedOrder: BaseManualOrder | null = null;
     try {
       if (cardHistoryUnavailable) {
         // Esta excepción solo cubre una nueva transferencia con consentimiento explícito,
@@ -924,7 +849,7 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
         if (latestMarker.marker || latestMarker.invalid) cardBlock.current = true;
         if (latestMarker.marker) setCardIntent(latestMarker.marker);
         if (latestMarker.invalid || (cardBlock.current && !latestMarker.marker)) setCardMarkerProblem(true);
-        setMessage('Hay un intento de tarjeta sin reconciliar. Consulta su estado antes de usar transferencia.'); return;
+        setMessage('Hay un intento de tarjeta sin reconciliar. Consulta su estado antes de usar otro método.'); return;
       }
       // Guardar ANTES de enviar permite repetir la misma clave después de una respuesta perdida.
       sessionStorage.setItem(storageKey, JSON.stringify(draft)); setIntent(draft);
@@ -932,9 +857,12 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       // desconoce esta transferencia. Su ausencia no altera el flujo manual previo.
       try { if (localStorage.getItem(transferMarkerKey) === null) localStorage.setItem(transferMarkerKey, JSON.stringify({ requestKey: draft.requestKey })); } catch { /* El flujo manual conserva sessionStorage y la protección del servidor. */ }
       sent = true;
-      const data = await familyApi(`/api/member/events/${eventId}/orders/manual/v3`, identity, send('POST', draft));
+      // Las solicitudes nuevas usan v4. Una solicitud v3 incierta se reintenta
+      // sin cambiar ni su endpoint ni sus datos, para conservar su idempotencia.
+      const version = draft.method ? 'v4' : 'v3';
+      const data = await familyApi(`/api/member/events/${eventId}/orders/manual/${version}`, identity, send('POST', draft));
       assertCurrent(request);
-      if (!validManualOrder(data.order) || data.order.eventId !== eventId || !matches(data.order, draft)) throw new Error('Respuesta de pedido incompleta.');
+      if (!validBaseManualOrder(data.order) || data.order.eventId !== eventId || !baseMatches(data.order, draft) || (draft.method && (!validManualOrder(data.order) || !matches(data.order, draft)))) throw new Error('Respuesta de pedido incompleta.');
       receivedOrder = data.order;
       const rows = await readOrders(request);
       const found = rows.find(order => order.id === data.order.id && matches(order, draft));
@@ -950,18 +878,18 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
       setIntent(null); setAccepted(false);
       setAdult(''); setChild(''); setGuest(''); clearFile();
       let proofStatus = selected ? 'Justificante no enviado.' : retry ? 'El justificante no se ha enviado automáticamente; consulta el pedido para adjuntarlo si procede.' : 'No se ha seleccionado justificante; puedes añadirlo desde el pedido.';
-      setMessage(`Pedido #${found.id} · ${statusText(found.status)}. ${proofStatus} El pedido no acredita un pago.${cardHistoryUnavailable ? ' No se ha comprobado el historial de tarjeta; consulta con administración antes de transferir para evitar un posible pago duplicado.' : ''}`);
+      setMessage(`Pedido #${found.id} · ${statusText(found.status)}. ${proofStatus} El pedido no acredita un pago.${cardHistoryUnavailable ? ' No se ha comprobado el historial de tarjeta; consulta con administración antes de pagar para evitar un posible pago duplicado.' : ''}`);
       if (selected && found.status === 'pending') proofStatus = await uploadSelected(found, selected, request);
       else if (selected) proofStatus = 'El justificante no se ha enviado porque el pedido ya no está pendiente; consulta con administración.';
       assertCurrent(request);
-      setMessage(`Pedido #${found.id} · ${statusText(found.status)}. ${proofStatus} El pedido no acredita un pago.${cardHistoryUnavailable ? ' No se ha comprobado el historial de tarjeta; consulta con administración antes de transferir para evitar un posible pago duplicado.' : ''}`);
+      setMessage(`Pedido #${found.id} · ${statusText(found.status)}. ${proofStatus} El pedido no acredita un pago.${cardHistoryUnavailable ? ' No se ha comprobado el historial de tarjeta; consulta con administración antes de pagar para evitar un posible pago duplicado.' : ''}`);
     } catch (error) {
       if (!alive.current || request !== generation.current || error instanceof ViewInvalidated) return;
       clearFile();
       if (!historyChecked) {
         setCardHistoryConfirmed(false); setAccepted(false);
         if (error instanceof ApiError && [401,403,409].includes(error.status)) onSessionError(error.status,error.message);
-        else { setCardHistoryUnavailable(true); setMethod('transfer'); setMessage('No se ha podido comprobar el historial o la sesión. No se ha enviado el pedido; revisa el aviso antes de continuar.'); }
+        else { setCardHistoryUnavailable(true); setMessage('No se ha podido comprobar el historial o la sesión. No se ha enviado el pedido; revisa el aviso antes de continuar.'); }
         return;
       }
       if (!sent) { setStorageError(true); setMessage('No se puede guardar la clave de recuperación. No se ha enviado el pedido ni el justificante.'); return; }
@@ -969,24 +897,23 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
         try { sessionStorage.removeItem(storageKey); removeTransferMarker(draft.requestKey); setIntent(null); } catch { setStorageError(true); }
         setMessage(`${error.message} No se ha enviado el justificante.`);
       } else if (error instanceof ApiError && [401, 403, 409].includes(error.status)) onSessionError(error.status, `${error.message} ${receivedOrder ? `El servidor respondió con el pedido #${receivedOrder.id}, pero no se ha podido comprobar su estado.` : 'El pedido podría existir; revisa su estado antes de repetirlo.'} El justificante no se ha enviado.`);
-      else setMessage(`${receivedOrder ? `El servidor respondió con el pedido #${receivedOrder.id}, pero no se ha podido comprobar su estado.` : 'Resultado incierto del pedido.'} Revisa tus pedidos o reintenta únicamente esta misma solicitud. El justificante no se ha enviado automáticamente. No transfieras hasta comprobarla.`);
+      else setMessage(`${receivedOrder ? `El servidor respondió con el pedido #${receivedOrder.id}, pero no se ha podido comprobar su estado.` : 'Resultado incierto del pedido.'} Revisa tus pedidos o reintenta únicamente esta misma solicitud. El justificante no se ha enviado automáticamente. No pagues hasta comprobarla.`);
     } finally { if (alive.current && request === generation.current) { working.current = false; setBusy(false); if (sent) onOrdersChanged(); } }
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (working.current || busy || intent || storageError || !cardChecked || cardBlock.current || cardIntent || cardMarkerProblem || !orders || cardHistoryLoading || (!cardHistory && !cardHistoryUnavailable) || cardHistory?.some(row => !cardHistoryTerminal(row)) || !cardHistoryConfirmed || !canOrder || !accepted || (method === 'card' && (!eventCardAvailable || cardHistoryUnavailable))) return;
+    if (working.current || busy || intent || storageError || !cardChecked || cardBlock.current || cardIntent || cardMarkerProblem || !orders || cardHistoryLoading || (!cardHistory && !cardHistoryUnavailable) || cardHistory?.some(row => !cardHistoryTerminal(row)) || !cardHistoryConfirmed || !canOrder || !accepted || !method || (method === 'transfer' && !transferAllowed) || (method === 'bizum' && !bizumUsable)) return;
     if (!quantities) { setMessage('Indica cantidades enteras no negativas en los tres campos.'); return; }
     const [adultQty, childQty, guestQty] = quantities;
     if (adultQty + childQty + guestQty < 1 || adultQty + childQty + memberBooked > memberLimit) { setMessage('Indica al menos una entrada y respeta el límite familiar acumulado.'); return; }
     const amount = (adultQty + childQty) * memberPrice + guestQty * guestPrice;
     if (!Number.isSafeInteger(amount) || amount < 1 || amount > 4294967295) { setMessage('El importe no permite un pedido; consulta con administración.'); return; }
-    if (method === 'card' && (amount < 50 || amount > 99999999)) { setMessage('El importe no permite un pago con tarjeta.'); return; }
-    if (method === 'transfer' && file && (file.size < 1 || file.size > 8 * 1024 * 1024 || !/\.(pdf|jpe?g|png)$/i.test(file.name) || (file.type && !['application/pdf', 'image/jpeg', 'image/png'].includes(file.type)))) {
+    if (file && (file.size < 1 || file.size > 8 * 1024 * 1024 || !/\.(pdf|jpe?g|png)$/i.test(file.name) || (file.type && !['application/pdf', 'image/jpeg', 'image/png'].includes(file.type)))) {
       setMessage('El justificante debe ser PDF, JPEG o PNG y tener entre 1 byte y 8 MiB. No se ha enviado el pedido.'); return;
     }
     if (typeof crypto?.randomUUID !== 'function') { setStorageError(true); setMessage('Este navegador no puede crear una solicitud segura.'); return; }
-    const draft = { requestKey: crypto.randomUUID(), adultQty, childQty, guestQty, expectedMemberPriceCents: memberPrice, expectedGuestPriceCents: guestPrice };
-    if (method === 'card') void sendCard(draft); else void sendOrder(draft, file);
+    const draft: ManualOrderIntent = { requestKey: crypto.randomUUID(), adultQty, childQty, guestQty, expectedMemberPriceCents: memberPrice, expectedGuestPriceCents: guestPrice, method, expectedPaymentDestination: method === 'transfer' ? TRANSFER_DESTINATION : bizumDestination };
+    void sendOrder(draft, file);
   };
   return <div className="pv-ticket-box"><div className="pv-ticket-title"><Ticket size={19} /><strong>Reserva de entradas</strong></div>
     <p className="pv-note">El pedido pendiente ocupa aforo y no caduca automáticamente. Contacta con administración si necesitas gestionarlo. No es un pago verificado.</p>
@@ -995,28 +922,32 @@ function ManualOrders({ eventId, title, identity, memberLimit, memberBooked, mem
     {orders && <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => { void reload(); onOrdersChanged(); }}>Actualizar pedidos</button>}
     <p className="pv-note"><strong>Historial del sistema actual de tarjeta para este evento</strong>. No incluye pagos de sistemas anteriores ni otros medios. Una consulta no inicia pagos y puede no incluir una solicitud que aún no haya llegado al servidor.</p>
     <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy || cardHistoryLoading} onClick={() => setCardHistoryRefresh(n => n+1)}>{cardHistoryLoading ? 'Consultando historial…' : 'Actualizar historial de este evento'}</button>
-    {!cardHistoryLoading && cardHistoryUnavailable && <p className="pv-note" role="alert">No se puede consultar el historial de tarjeta. Se desconoce si existe una solicitud o un pago anterior: podrías pagar dos veces. La tarjeta sigue bloqueada. Si decides solicitar un pedido por transferencia, consulta con administración antes de transferir para comprobar posibles pagos previos.</p>}
+    {!cardHistoryLoading && cardHistoryUnavailable && <p className="pv-note" role="alert">No se puede consultar el historial de tarjeta. Se desconoce si existe una solicitud o un pago anterior: podrías pagar dos veces. La tarjeta sigue bloqueada. Si decides solicitar un pedido manual, consulta con administración antes de pagar para comprobar posibles pagos previos.</p>}
     {cardHistoryUnavailable && cardHistory && <p className="pv-note">Se muestra la última consulta disponible, que puede estar desactualizada.</p>}
     {!cardHistoryUnavailable && cardHistory && !cardHistory.length && <p className="pv-note">No hay pedidos de tarjeta registrados para este evento en esta consulta. Si sospechas una solicitud en curso, contacta con administración antes de continuar.</p>}
     {cardHistory && <CardHistoryRows orders={cardHistory} events={[{id:eventId,title}]} />}
     {cardHistory?.some(row => !cardHistoryTerminal(row)) && <p className="pv-note" role="alert">Hay un intento de tarjeta pendiente, incierto o en revisión. No crees otro pedido ni cambies de método; contacta con administración.</p>}
+    {intent && !intent.method && <p className="pv-note">Esta solicitud anterior era por transferencia y se conservará con su contrato y clave originales.</p>}
     {intent && <button type="button" className="pv-btn pv-btn--secondary" disabled={busy || storageError || !!cardIntent || cardMarkerProblem || !cardHistory || cardHistoryLoading || cardHistoryUnavailable || cardHistory.some(row => !cardHistoryTerminal(row))} onClick={() => void sendOrder(intent, null, true)}>Reintentar la misma solicitud</button>}
     {cardMarkerProblem && <p className="pv-note" role="alert">La clave de un intento de tarjeta no se puede leer. No crees otro pedido ni cambies de método; contacta con administración.</p>}
-    {cardIntent && <div className="pv-payment-choice"><strong>Intento de tarjeta guardado</strong><p>Referencia: {cardIntent.draft.requestKey}. La vuelta de Stripe no acredita el pago. No crees otro pedido ni cambies de método mientras se revisa este intento.</p>{cardIntent.userId === identity.userId ? <><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => void recoverCard()}>Consultar estado del intento</button>{cardOrder?.state === 'open' && cardOrder.orderStatus === 'pending' && cardOrder.reviewReason === null && <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy || !cardHistory || cardHistoryLoading || cardHistoryUnavailable} onClick={() => void openCard()}>Abrir Checkout de este intento</button>}{cardOrder && cardTerminal(cardOrder) && !confirmCardRemoval && <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => setConfirmCardRemoval(true)}>Retirar marcador local</button>}</div>{confirmCardRemoval && cardOrder && cardTerminal(cardOrder) && <div role="group" aria-label="Confirmar retirada del marcador"><p className="pv-note"><strong>¿Retirar solo el marcador de este navegador?</strong> Estado consultado: {statusText(cardOrder.state)} / {statusText(cardOrder.orderStatus)}. No cancela, reembolsa ni borra el pedido o pago. Revisa tus entradas antes de crear otro: podrías pagar dos veces. Un pago tardío, reembolso o disputa puede requerir revisión. Volveremos a consultar el estado antes de retirarlo.</p><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => void removeCardMarker()}>Confirmar retirada del marcador</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => setConfirmCardRemoval(false)}>Cancelar</button></div></div>}</> : <p>El intento pertenece a otra cuenta de esta familia. Contacta con administración para consultarlo.</p>}<p className="pv-note">Si el estado es incierto, está en revisión o no aparece, contacta con administración antes de volver a pagar; una consulta vacía no descarta una operación en curso.</p></div>}
-    {orders && !intent && !storageError && cardChecked && !cardBlock.current && !cardIntent && !cardMarkerProblem && (cardHistory || cardHistoryUnavailable) && !cardHistoryLoading && !cardHistory?.some(row => !cardHistoryTerminal(row)) && canOrder && !orders.some(order => order.status === 'pending') && <form className="pv-form" onSubmit={submit} aria-label={`Pedido para ${title}`}>
+    {cardIntent && <div className="pv-payment-choice"><strong>Intento de tarjeta guardado</strong><p>Referencia: {cardIntent.draft.requestKey}. La vuelta de Stripe no acredita el pago. No crees otro pedido ni cambies de método mientras se revisa este intento.</p>{cardIntent.userId === identity.userId ? <><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => void recoverCard()}>Consultar estado del intento</button>{cardOrder && cardTerminal(cardOrder) && !confirmCardRemoval && <button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => setConfirmCardRemoval(true)}>Retirar marcador local</button>}</div>{confirmCardRemoval && cardOrder && cardTerminal(cardOrder) && <div role="group" aria-label="Confirmar retirada del marcador"><p className="pv-note"><strong>¿Retirar solo el marcador de este navegador?</strong> Estado consultado: {statusText(cardOrder.state)} / {statusText(cardOrder.orderStatus)}. No cancela, reembolsa ni borra el pedido o pago. Revisa tus entradas antes de crear otro: podrías pagar dos veces. Un pago tardío, reembolso o disputa puede requerir revisión. Volveremos a consultar el estado antes de retirarlo.</p><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => void removeCardMarker()}>Confirmar retirada del marcador</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={busy} onClick={() => setConfirmCardRemoval(false)}>Cancelar</button></div></div>}</> : <p>El intento pertenece a otra cuenta de esta familia. Contacta con administración para consultarlo.</p>}<p className="pv-note">Si el estado es incierto, está en revisión o no aparece, contacta con administración antes de volver a pagar; una consulta vacía no descarta una operación en curso.</p></div>}
+    {canOrder && !transferAllowed && !bizumUsable && <p className="pv-note" role="alert">No hay métodos de pago disponibles para este evento. Contacta con administración.</p>}
+    {bizumAllowed && !bizumUsable && <p className="pv-note" role="alert">Bizum no está disponible porque no consta un destino; contacta con administración.</p>}
+    {orders && !intent && !storageError && cardChecked && !cardBlock.current && !cardIntent && !cardMarkerProblem && (cardHistory || cardHistoryUnavailable) && !cardHistoryLoading && !cardHistory?.some(row => !cardHistoryTerminal(row)) && canOrder && (transferAllowed || bizumUsable) && !orders.some(order => order.status === 'pending') && <form className="pv-form" onSubmit={submit} aria-label={`Pedido para ${title}`}>
       <p className="pv-note">Precio por adulto o niño familiar: {money(memberPrice)}; por invitado: {money(guestPrice)}. No se deducen edades. Disponible para familiares: {Math.max(0, memberLimit - memberBooked)}. Indica 0 cuando corresponda.</p>
       <div className="pv-form-grid"><label>Adultos familiares<input type="number" min="0" max="4294967295" step="1" inputMode="numeric" required value={adult} disabled={busy} onChange={e => setAdult(e.target.value)} /></label><label>Niños familiares<input type="number" min="0" max="4294967295" step="1" inputMode="numeric" required value={child} disabled={busy} onChange={e => setChild(e.target.value)} /></label><label>Invitados<input type="number" min="0" max="4294967295" step="1" inputMode="numeric" required value={guest} disabled={busy} onChange={e => setGuest(e.target.value)} /></label></div>
       <p className="pv-note" aria-live="polite">Total de personas: <strong>{total === null ? '—' : total}</strong>. Importe calculado: <strong>{preview !== null && Number.isSafeInteger(preview) && preview <= 4294967295 ? money(preview) : '—'}</strong>. El servidor volverá a comprobar precios, límites y aforo.</p>
-      <fieldset disabled={busy}><legend>Forma de pago</legend><label><input type="radio" name={`event-payment-${eventId}`} checked={method === 'transfer'} onChange={() => { setMethod('transfer'); setAccepted(false); }} /> Transferencia</label>{eventCardAvailable && cardStorageAvailable && !cardHistoryUnavailable && <label><input type="radio" name={`event-payment-${eventId}`} checked={method === 'card'} onChange={() => { clearFile(); setMethod('card'); setAccepted(false); }} /> Tarjeta con Stripe</label>}</fieldset>
-      <label className="pv-checkbox"><input type="checkbox" checked={cardHistoryConfirmed} disabled={busy} onChange={e => setCardHistoryConfirmed(e.target.checked)} /><span>{cardHistoryUnavailable ? 'Entiendo que no se ha podido consultar el historial, que podría existir una solicitud o pago previo y que podría pagar dos veces. Aun así, quiero crear un pedido nuevo por transferencia.' : 'He revisado el historial de tarjeta de este evento y quiero crear un pedido nuevo e independiente, que puede ser adicional a los anteriores. Entiendo que una consulta vacía no descarta una solicitud en curso.'}</span></label>
-      {!eventCardAvailable && <p className="pv-note">La creación de nuevas sesiones de tarjeta no está disponible actualmente; puedes usar transferencia si no hay otro pedido pendiente.</p>}
-      {method === 'transfer' ? <><p className="pv-note">Transferencia a <strong>ES22 0081 0265 9800 0147 6850</strong>, titular Asociación de Vecinos Vega de San Juan. En el concepto indica el ID del pedido, el evento y el nombre del titular o dirección. Comprueba el pedido y su importe antes de transferir.</p>
-      <label>Justificante opcional (PDF, JPEG o PNG, máximo 8 MiB)<input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" disabled={busy} onChange={e => setFile(e.target.files?.[0] || null)} /></label>
-      <p className="pv-note">Si seleccionas un archivo se intentará enviar después de crear y comprobar el pedido. Son operaciones separadas; adjuntarlo no marca el pago como realizado.</p>
-      <label className="pv-checkbox"><input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} /><span>Entiendo que el pedido ocupará aforo sin caducidad automática y quedará pendiente de verificación; no realiza ningún pago.</span></label></> : <><p className="pv-note">Se reservará el pedido y se abrirá Checkout alojado por Stripe. No se necesita justificante. Volver de Stripe no confirma el pago: consulta el estado del intento y, en caso de duda, contacta con administración antes de repetirlo.</p><label className="pv-checkbox"><input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} /><span>Entiendo que debo consultar el estado antes de repetir o cambiar de forma de pago.</span></label></>}
-      <button className="pv-btn pv-btn--primary" disabled={busy || !accepted || !cardHistoryConfirmed}>{busy ? 'Registrando…' : method === 'card' ? 'Reservar y continuar a Stripe' : 'Solicitar pedido por transferencia'}</button>
+      <fieldset disabled={busy} style={{ minWidth: 0 }}><legend>Forma de pago</legend>{transferAllowed && <label className="pv-checkbox"><input type="radio" name={`event-payment-${eventId}`} checked={method === 'transfer'} onChange={() => { setMethod('transfer'); setAccepted(false); }} /> Transferencia</label>}{bizumUsable && <label className="pv-checkbox"><input type="radio" name={`event-payment-${eventId}`} checked={method === 'bizum'} onChange={() => { setMethod('bizum'); setAccepted(false); }} /> Bizum</label>}</fieldset>
+      <label className="pv-checkbox"><input type="checkbox" checked={cardHistoryConfirmed} disabled={busy} onChange={e => setCardHistoryConfirmed(e.target.checked)} /><span>{cardHistoryUnavailable ? 'Entiendo que no se ha podido consultar el historial, que podría existir una solicitud o pago previo y que podría pagar dos veces. Aun así, quiero crear un pedido manual nuevo.' : 'He revisado el historial de tarjeta de este evento y quiero crear un pedido nuevo e independiente, que puede ser adicional a los anteriores. Entiendo que una consulta vacía no descarta una solicitud en curso.'}</span></label>
+      <p className="pv-note">La creación de nuevas sesiones de tarjeta no está disponible actualmente. Los intentos anteriores pueden consultarse arriba.</p>
+      {method === 'transfer' && transferAllowed && <p className="pv-note">Transferencia a <strong>ES22 0081 0265 9800 0147 6850</strong>, titular Asociación de Vecinos Vega de San Juan. En el concepto indica el ID del pedido, el evento y el nombre del titular o dirección. Comprueba el pedido y su importe antes de transferir.</p>}
+      {method === 'bizum' && bizumUsable && <p className="pv-note" style={{ overflowWrap: 'anywhere' }}>Destino de Bizum: <strong>{bizumDestination}</strong>. En el concepto indica el ID del pedido, el evento y el nombre del titular o dirección. Comprueba el destino y el importe registrados en el pedido antes de pagar.</p>}
+      <label>Justificante privado opcional (PDF, JPEG o PNG, máximo 8 MiB)<input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" disabled={busy} onChange={e => setFile(e.target.files?.[0] || null)} /></label>
+      <p className="pv-note">Si seleccionas un archivo se intentará enviar después de crear y comprobar el pedido. Son operaciones separadas; adjuntarlo no acredita ni marca el pago como realizado.</p>
+      <label className="pv-checkbox"><input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} /><span>Entiendo que el pedido ocupará aforo sin caducidad automática y quedará pendiente de verificación; no realiza ningún pago.</span></label>
+      <button className="pv-btn pv-btn--primary" disabled={busy || !method || !accepted || !cardHistoryConfirmed}>{busy ? 'Registrando…' : method === 'bizum' ? 'Solicitar pedido por Bizum' : 'Solicitar pedido por transferencia'}</button>
     </form>}
-    {orders?.some(order => order.status === 'pending') && <p className="pv-note">Ya tienes un pedido pendiente para este evento. Consulta «Mis pedidos por transferencia» para revisar o adjuntar justificantes; contacta con administración para gestionarlo.</p>}
+    {orders?.some(order => order.status === 'pending') && <p className="pv-note">Ya tienes un pedido pendiente para este evento. Consulta «Mis pedidos manuales» para revisar o adjuntar justificantes; contacta con administración para gestionarlo.</p>}
   </div>;
 }
 
@@ -1050,7 +981,7 @@ function HiddenCardAttempts({ identity, events, revision, onSessionError, onOrde
   return <section className="pv-card pv-section-gap"><h2>Intentos de tarjeta guardados</h2><p className="pv-note">Estos marcadores solo están en este navegador. La consulta no crea un pedido ni confirma que otro dispositivo no tenga intentos.</p>{unavailable && <p className="pv-note">No se puede consultar el almacenamiento de este navegador. Si existe un intento pendiente, contacta con administración antes de pagar.</p>}{hidden.map(id => {
     const event = events.find(e => Number(e.id) === id);
     const title = typeof event?.title === 'string' && event.title.trim() ? event.title : `Evento #${id}`;
-    return <ManualOrders key={`${identity.userId}:${identity.familyId}:${id}`} eventId={id} title={title} identity={identity} memberLimit={0} memberBooked={0} memberPrice={0} guestPrice={0} canOrder={false} onSessionError={onSessionError} onOrdersChanged={onOrdersChanged} />;
+    return <ManualOrders key={`${identity.userId}:${identity.familyId}:${id}`} eventId={id} title={title} identity={identity} memberLimit={0} memberBooked={0} memberPrice={0} guestPrice={0} transferAllowed={false} bizumAllowed={false} bizumDestination="" canOrder={false} onSessionError={onSessionError} onOrdersChanged={onOrdersChanged} />;
   })}</section>;
 }
 
@@ -1476,7 +1407,7 @@ export default function MemberArea() {
       {enabled ? <p className="pv-note">La reserva de entradas no crea ni modifica la declaración de asistencia. Esta declaración independiente no reserva plaza y no es necesaria para solicitar entradas.</p> : null}
       {attendanceError ? <Notice kind="error">{attendanceError} <button type="button" className="pv-link-button" onClick={() => void run('refresh-events', refreshEvents)}>Reintentar</button></Notice> : !attendance ? <p className="pv-note" role="status">Cargando detalles de asistencia…</p> : !declared ? <Notice kind="error">El evento ha cambiado. Actualiza la lista antes de confirmar. <button type="button" className="pv-link-button" onClick={() => void run('refresh-events', refreshEvents)}>Actualizar</button></Notice> : enabled ? <details><summary>Gestionar declaración de asistencia independiente{attending ? ' (ya declarada)' : ' (opcional)'}</summary><AttendanceForm key={`${id}:${attending}:${JSON.stringify(declared.details)}`} eventTitle={String(event.title)} memberLimit={attendance.memberLimit} details={declared.details} attending={attending} disabled={!!busy || family.status !== 'active' || isPast} onSave={details => updateRsvp(id, details)} onCancel={() => updateRsvp(id, null)} /></details> : <AttendanceForm key={`${id}:${attending}:${JSON.stringify(declared.details)}`} eventTitle={String(event.title)} memberLimit={attendance.memberLimit} details={declared.details} attending={attending} disabled={!!busy || family.status !== 'active' || isPast} onSave={details => updateRsvp(id, details)} onCancel={() => updateRsvp(id, null)} />}
       {(family.status !== 'active' || isPast) && <p className="pv-note">{isPast ? 'Este evento ya ha comenzado.' : 'Para confirmar la asistencia se requiere una familia activa.'}</p>}
-      {enabled && <>{!confirmed && <Notice>El precio está pendiente de confirmación. El pedido por transferencia aún no está disponible.</Notice>}<ManualOrders key={`${user.id}:${family.id}:${id}`} eventId={Number(id)} title={String(event.title)} identity={viewIdentity(user, family)} memberLimit={limit ?? 0} memberBooked={booked ?? 0} memberPrice={Number(memberPrice)} guestPrice={Number(guestPrice)} canOrder={confirmed && family.status === 'active' && !isPast && remaining !== null && [memberPrice, guestPrice].every(p => p !== null && p !== undefined && Number.isSafeInteger(Number(p)) && Number(p) >= 0 && Number(p) <= 4294967295)} onSessionError={invalidateView} onOrdersChanged={ordersChanged} /></>}</article>;
+      {enabled && <>{!confirmed && <Notice>El precio está pendiente de confirmación. La reserva de entradas aún no está disponible.</Notice>}<ManualOrders key={`${user.id}:${family.id}:${id}`} eventId={Number(id)} title={String(event.title)} identity={viewIdentity(user, family)} memberLimit={limit ?? 0} memberBooked={booked ?? 0} memberPrice={Number(memberPrice)} guestPrice={Number(guestPrice)} transferAllowed={flag(value(event, 'transfer_allowed', 'transferAllowed'))} bizumAllowed={flag(value(event, 'bizum_allowed', 'bizumAllowed'))} bizumDestination={typeof value(event, 'bizum_destination', 'bizumDestination') === 'string' ? value(event, 'bizum_destination', 'bizumDestination') : ''} canOrder={confirmed && family.status === 'active' && !isPast && remaining !== null && [memberPrice, guestPrice].every(p => p !== null && p !== undefined && Number.isSafeInteger(Number(p)) && Number(p) >= 0 && Number(p) <= 4294967295)} onSessionError={invalidateView} onOrdersChanged={ordersChanged} /></>}</article>;
     })}</div> : <div className="pv-card"><Empty icon={<CalendarDays size={27} />} title="Todavía no hay eventos">Cuando la asociación publique un encuentro, aparecerá aquí.</Empty></div>}</>}
     {!['/socios', '/socios/familia', '/socios/cuotas', '/socios/eventos', '/socios/perfil'].includes(path) && <div className="pv-card"><Empty icon={<Home size={25} />} title="No encontramos esta sección"><Link className="pv-text-link" to="/socios">Volver al resumen <ArrowRight size={16} /></Link></Empty></div>}
   </Shell>;

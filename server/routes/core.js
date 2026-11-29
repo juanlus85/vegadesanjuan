@@ -204,7 +204,7 @@ function registrationInputOf(req, version) {
   const name = text(data.name, 'El nombre', 160), email = emailOf(data.email), password = passwordOf(data.password);
   const birthDate = birthDateOf(data.birthDate);
   const paymentPreference = data.paymentPreference === undefined ? 'manual' : data.paymentPreference;
-  if (!['manual', 'single_card', 'subscription'].includes(paymentPreference)) bad('La preferencia de pago no es válida.');
+  if (paymentPreference !== 'manual') bad('Solo está disponible la preferencia de pago manual.');
   const address = text(data.address, 'La dirección', 255), phone = text(data.phone ?? '', 'El teléfono', 40, { required: false });
   if (data.members != null && (!Array.isArray(data.members) || data.members.length > 99)) bad('La lista de familiares no es válida.');
   const members = (data.members || []).map(member => {
@@ -326,7 +326,10 @@ router.post('/auth/reset-password', resetLimit, wrap(async (req, res) => {
 router.get('/public/config', wrap(async (_req, res) => {
   const all = await getSettings(), settings = {};
   for (const key of PUBLIC_SETTINGS) if (all[key] != null) settings[key] = all[key];
-  const [upcomingEvents] = await db.execute('SELECT id, title, description, starts_at, location, tickets_enabled, member_price_cents, guest_price_cents, price_confirmed FROM events WHERE published = TRUE AND starts_at >= ? ORDER BY starts_at ASC LIMIT 10', [madridNow()]);
+  const [upcomingEvents] = await db.execute(`SELECT e.id, e.title, e.description, e.starts_at, e.location, e.tickets_enabled,
+    e.member_price_cents, e.guest_price_cents, e.price_confirmed, CASE WHEN p.public_cartero = 1 THEN 1 ELSE 0 END AS public_cartero
+    FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id
+    WHERE e.published = TRUE AND e.starts_at >= ? ORDER BY e.starts_at ASC LIMIT 10`, [madridNow()]);
   res.json({ ok: true, settings, upcomingEvents });
 }));
 router.post('/contact', contactLimit, wrap(async (req, res) => {
@@ -486,13 +489,18 @@ router.get('/member/events/v2', privateNoStore, requireUser, wrap(async (req, re
     if (!availableFamily(families[0])) throw sessionChanged();
     await checkLockedIdentity(conn, req, identity);
     const [rows] = await conn.execute(`
-      SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
+      SELECT e.*, p.event_id AS payment_config_id, p.transfer_allowed, p.bizum_allowed, p.bizum_destination, p.public_cartero,
+        DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
         (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
         COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
           AND (t.status IN ('paid', 'needs_review') OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
-      FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
+      FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
       WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [familyId, familyId, familyId]);
-    return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
+    return rows.map(({ payment_config_id, ...e }) => {
+      if (payment_config_id == null || [e.transfer_allowed, e.bizum_allowed, e.public_cartero].some(value => ![0, 1, '0', '1', false, true].includes(value)) ||
+          typeof e.bizum_destination !== 'string') throw new HttpError(503, 'La configuración de pago del evento requiere revisión.');
+      return { ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) };
+    });
   });
   res.json({ ok: true, identity, events });
 }));
@@ -766,7 +774,7 @@ function adminFamilyV2Input(req) {
     throw error;
   }
   const paymentPreference = data.paymentPreference === undefined ? 'manual' : data.paymentPreference;
-  if (!['manual', 'single_card', 'subscription'].includes(paymentPreference)) bad('La preferencia de pago no es válida.');
+  if (paymentPreference !== 'manual') bad('Solo está disponible la preferencia de pago manual.');
   if (data.members != null && (!Array.isArray(data.members) || data.members.length > 99)) bad('La lista de familiares no es válida.');
   const members = (data.members || []).map(member => {
     onlyKeys(member, ['name', 'relationship', 'birthDate'], 'Los datos de un familiar');

@@ -19,11 +19,18 @@ const safeLine = value => String(value ?? '').replace(/[\x00-\x1f\x7f\u2028\u202
 const mailKey = address => createHash('sha256').update(address.trim().toLowerCase()).digest('hex');
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
 
-function bodyFor(order, kind, extra) {
+function bodyFor(order, family, contact, comments, kind, extra) {
   const state = kind === 'pending'
     ? 'En el momento de registrar la solicitud el pedido estaba pendiente. Este aviso no acredita ningún pago. El estado puede haber cambiado; consulta tus pedidos. Una vez confirmado el pago, deberás mostrar el correo de confirmación en el evento para recibir las entradas.'
     : 'El pago del pedido ha sido confirmado. Debes mostrar este correo en el evento para recibir las entradas. Este mensaje refleja el estado al enviarse: la organización comprobará el estado actual del pedido antes de entregarlas.';
-  return `Evento: ${safeLine(order.title)}\nFecha: ${safeLine(order.starts_at)}\nLugar: ${safeLine(order.location)}\nPedido nº: ${order.id}\n${state}\nSocios: ${order.member_qty}\nInvitados: ${order.guest_qty}\nImporte: ${(Number(order.amount_cents) / 100).toFixed(2)} EUR` +
+  const payment = order.payment_method === 'transfer' || order.payment_method === 'bizum'
+    ? `\nMétodo del pedido: ${order.payment_method === 'transfer' ? 'Transferencia' : 'Bizum'}\nDestino del pedido: ${order.payment_destination ? safeLine(order.payment_destination) : 'No consta (histórico)'}` : '';
+  // La dirección se almacena como UNA cadena completa: conserva urbanización,
+  // calle, número, bloque, piso y letra cuando se declararon, sin inferirlos.
+  const familyData = `\n\nDatos familiares en el momento del aviso:\nNombre: ${safeLine(contact?.name || 'No consta')}\nCorreo: ${safeLine(contact?.email || 'No consta')}\nTeléfono: ${safeLine(family.phone || 'No consta')}\nDirección completa: ${safeLine(family.address || 'No consta')}` +
+    (comments ? `\nComentarios: ${String(comments).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 2000)}` : '');
+  const eventDate = / 00:00:00$/.test(String(order.starts_at)) ? String(order.starts_at).slice(0, 10) : order.starts_at;
+  return `Evento: ${safeLine(order.title)}\nFecha: ${safeLine(eventDate)}\nLugar: ${safeLine(order.location || 'Por confirmar')}\nPedido nº: ${order.id}\n${state}\nSocios: ${order.member_qty}\nInvitados: ${order.guest_qty}\nImporte: ${(Number(order.amount_cents) / 100).toFixed(2)} EUR${payment}${familyData}` +
     (extra ? `\n\nMensaje adicional de administración (no modifica el estado indicado):\n${extra}` : '');
 }
 
@@ -31,7 +38,7 @@ async function accountFor(conn, id, familyId) {
   if (!id) return null;
   // Una lectura bloqueante es actual también bajo REPEATABLE READ; una lectura
   // consistente normal podría devolver la dirección anterior de la transacción.
-  const [rows] = await conn.execute('SELECT id, family_id, role, active, email FROM users WHERE id = ? FOR UPDATE', [id]);
+  const [rows] = await conn.execute('SELECT id, family_id, role, active, name, email FROM users WHERE id = ? FOR UPDATE', [id]);
   const u = rows[0];
   return rows.length === 1 && sameId(u.family_id, familyId) && Number(u.active) === 1 &&
     ['member', 'admin'].includes(u.role) ? u : null;
@@ -48,8 +55,10 @@ async function findCreator(conn, orderId, familyId) {
   const current = await accountFor(conn, saved.recipient_user_id, familyId);
   const unchanged = current && typeof current.email === 'string' && typeof saved.recipient_email === 'string' &&
     current.email === saved.recipient_email;
-  // Conservar la instantánea, pero no mandar a una dirección que haya cambiado.
+  // Conservar el destinatario histórico para decidir el envío; el cuerpo de
+  // organización puede reflejar el contacto actual si sigue en esta familia.
   return { id: saved.recipient_user_id, email: saved.recipient_email,
+    name: current?.name ?? null, currentEmail: current?.email ?? null,
     issue: unchanged ? null : 'creator_account_changed' };
 }
 
@@ -62,11 +71,19 @@ export async function enqueueEventNotice(conn, { eventId, orderId, familyId, use
     // Los llamantes ya bloquean evento y familia antes de pedido. Repetirlo es
     // inocuo y preserva ese orden para invocaciones directas transaccionales.
     await conn.execute('SELECT id FROM events WHERE id = ? FOR UPDATE', [eventId]);
-    await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    const [families] = await conn.execute('SELECT id, address, phone FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (families.length !== 1) throw new Error('La familia del aviso no existe.');
     const memberForPending = kind === 'pending' ? await accountFor(conn, userId, familyId) : null;
     const [orders] = await conn.execute(`SELECT o.id, o.family_id, o.event_id, o.status, o.member_qty, o.guest_qty, o.amount_cents,
-      e.title, e.location, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at
-      FROM ticket_orders o JOIN events e ON e.id = o.event_id WHERE o.id = ? FOR UPDATE`, [orderId]);
+      e.title, e.location, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at,
+      CASE WHEN m.order_id IS NOT NULL AND a.order_id IS NULL AND o.stripe_session_id IS NULL AND NOT EXISTS
+        (SELECT 1 FROM payments sp WHERE sp.ticket_order_id = o.id AND sp.provider = 'stripe') THEN p.method ELSE NULL END AS payment_method,
+      CASE WHEN m.order_id IS NOT NULL AND a.order_id IS NULL AND o.stripe_session_id IS NULL AND NOT EXISTS
+        (SELECT 1 FROM payments sp WHERE sp.ticket_order_id = o.id AND sp.provider = 'stripe') THEN p.destination ELSE NULL END AS payment_destination
+      FROM ticket_orders o JOIN events e ON e.id = o.event_id
+      LEFT JOIN event_manual_orders m ON m.order_id = o.id AND m.family_id = o.family_id
+      LEFT JOIN event_card_attempts a ON a.order_id = o.id
+      LEFT JOIN event_manual_payment_details p ON p.order_id = o.id WHERE o.id = ? FOR UPDATE`, [orderId]);
     const order = orders[0];
     if (orders.length !== 1 || String(order.event_id) !== String(eventId) || String(order.family_id) !== String(familyId) ||
         order.status !== (kind === 'pending' ? 'pending' : 'paid')) throw new Error('El pedido no coincide con el aviso.');
@@ -79,7 +96,17 @@ export async function enqueueEventNotice(conn, { eventId, orderId, familyId, use
     const settings = await getSettings(conn);
     const configured = mailConfigured(settings, false);
     const member = kind === 'pending' ? memberForPending : await findCreator(conn, orderId, familyId);
-    const body = bodyFor(order, kind, templates[0]?.[kind === 'pending' ? 'pending_text' : 'confirmed_text'] || '');
+    let comments = '';
+    try {
+      const [details] = await conn.execute('SELECT comments FROM family_registration_details WHERE family_id = ? FOR UPDATE', [familyId]);
+      if (details.length > 1) throw new Error('Datos familiares incoherentes.');
+      comments = details[0]?.comments || '';
+    } catch (error) {
+      if (!(error?.code === 'ER_NO_SUCH_TABLE' && /^Table '[^']+\.family_registration_details' doesn't exist$/i.test(error.sqlMessage || ''))) throw error;
+    }
+    // Si el creador histórico no puede identificarse, no inventar su identidad.
+    const contact = kind === 'pending' ? memberForPending : member?.currentEmail ? { name: member.name, email: member.currentEmail } : null;
+    const body = bodyFor(order, families[0], contact, comments, kind, templates[0]?.[kind === 'pending' ? 'pending_text' : 'confirmed_text'] || '');
     const recipients = [{ role: 'member', key: 'member', userId: member?.id ?? null,
       address: member && isEmail(member.email) ? member.email : null,
       reason: member ? (member.issue || 'member_email_missing') : 'creator_unknown', issue: member?.issue }];

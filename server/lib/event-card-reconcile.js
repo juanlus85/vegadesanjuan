@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { HttpError, stripeId } from './stripe.js';
 import { assertEventCardSchema, eventCardTransaction, isReference, isStripeId } from './event-card-config.js';
-import { lockContext, upcoming } from './event-card-store.js';
+import { eventOccupancy, lockContext, upcoming } from './event-card-store.js';
 
 const sessionTypes = new Set(['checkout.session.completed','checkout.session.async_payment_succeeded','checkout.session.async_payment_failed','checkout.session.expired']);
 const riskTypes = new Set(['charge.refunded','charge.refund.updated','charge.dispute.created','charge.dispute.updated','charge.dispute.closed',
@@ -111,11 +111,10 @@ async function sessionEvent(conn, s, type, expectedLive, notices) {
   const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id=?', [a.family_id]);
   const [booked] = await conn.execute(`SELECT COALESCE(SUM(member_qty),0) AS n FROM ticket_orders WHERE event_id=? AND family_id=? AND
     (status IN ('paid','needs_review') OR (status='pending' AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP())))`, [a.event_id,a.family_id]);
-  const [occupancy] = await conn.execute(`SELECT COALESCE(SUM(member_qty+guest_qty),0) AS n FROM ticket_orders WHERE event_id=? AND
-    (status IN ('paid','needs_review') OR (status='pending' AND (expires_at IS NULL OR expires_at>UTC_TIMESTAMP())))`, [a.event_id]);
+  const occupancy = await eventOccupancy(conn, a.event_id);
   const safe = ['created','open'].includes(a.state) && order.status === 'pending' && order.expires_at == null &&
     ctx.family.status === 'active' && ctx.user && Number(ctx.user.active) === 1 && ctx.user.role === 'member' && Number(ctx.user.family_id) === Number(a.family_id) &&
-    Number(booked[0].n) <= Number(limits[0].n) && (ctx.event.capacity == null || Number(occupancy[0].n) <= Number(ctx.event.capacity)) &&
+    Number(booked[0].n) <= Number(limits[0].n) && (ctx.event.capacity == null || occupancy <= BigInt(ctx.event.capacity)) &&
     await upcoming(conn, Number(a.event_id)) && !earlierRisk.length && (!payment.rows.length || payment.rows[0].status === 'pending');
   // Incluso un pago tardío válido se conserva como pago de revisión, sin emitir entrada.
   if (!payment.rows.length) await conn.execute(`INSERT INTO payments (family_id,ticket_order_id,amount_cents,provider,status,stripe_session_id,stripe_payment_intent_id,reference,paid_at)

@@ -7,8 +7,10 @@ import { installTransferProofBodyPolicy } from './lib/body-policy.js';
 import { createSessionMiddleware, checkOrigin, requireUser, requireAdmin } from './lib/auth.js';
 import { startAnnualScheduler } from './lib/annual.js';
 import { startEventNoticeWorker } from './lib/event-notices.js';
+import { startPublicCarteroNoticeWorker } from './lib/public-cartero-notices.js';
 import coreRouter from './routes/core.js';
 import eventsRouter from './routes/events.js';
+import publicCarteroRouter from './routes/public-cartero.js';
 import stripeRouter, { webhookHandler } from './routes/stripe.js';
 import transferProofRouter, { validateProofStorage } from './routes/transfer-proofs.js';
 import { createManualStripeIntentRouter } from './routes/manual-stripe-intents.js';
@@ -45,6 +47,9 @@ app.get('/api/health', async (_req, res) => {
   catch { res.status(503).json({ ok: false, error: 'Base de datos no disponible.' }); }
 });
 app.use('/api', createSessionMiddleware());
+// Este router valida origen exacto y X-Requested-With en cada mutación y
+// controla su propio cuerpo binario; el middleware general no lo admite.
+app.use('/api', publicCarteroRouter);
 app.use('/api', checkOrigin);
 
 // La petición explícita habilita el modo provisional; se puede deshabilitar
@@ -190,6 +195,7 @@ const pageMeta = {
   '/contacto': ['Contacto | Vega de San Juan', 'Contacta con la Asociación de Vecinos Vega de San Juan.'],
   '/alta': ['Hazte socio | Vega de San Juan', 'Forma parte de la asociación. La cuota anual es de 20 € por vivienda.'],
   '/acceso': ['Acceso de socios | Vega de San Juan', 'Accede al área de socios de la Asociación de Vecinos Vega de San Juan.'],
+  '/cartero-real': ['Reserva del Cartero Real | Vega de San Juan', 'Reserva para la actividad del Cartero Real de la Asociación de Vecinos Vega de San Juan.'],
 };
 app.get('/sitemap.xml', (_req, res) => {
   const origin = process.env.APP_ORIGIN;
@@ -221,4 +227,5 @@ startAnnualScheduler();
 app.listen(port, '0.0.0.0', () => {
   console.log(`Aplicación lista en el puerto ${port}.`);
   startEventNoticeWorker();
+  startPublicCarteroNoticeWorker();
 });

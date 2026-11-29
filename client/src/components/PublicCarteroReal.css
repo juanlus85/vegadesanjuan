@@ -1,0 +1,38 @@
+.cartero-page { color: #243a34; background: #f6f5ee; min-height: 100vh; padding: clamp(2rem, 5vw, 4.5rem) 1.25rem 6rem; }
+.cartero-shell { max-width: 820px; margin: 0 auto; }
+.cartero-page h1, .cartero-page h2, .cartero-page h3 { line-height: 1.18; color: #163e34; }
+.cartero-page h1 { font-family: 'DM Serif Display', Georgia, serif; font-size: clamp(2.8rem, 8vw, 4.7rem); margin: .35rem 0 .8rem; font-weight: 400; }
+.cartero-page h2 { font-size: 1.35rem; margin: 0 0 .7rem; }
+.cartero-page h3 { font-size: 1.1rem; margin: 0 0 .8rem; }
+.cartero-page p { line-height: 1.6; }
+.cartero-eyebrow { color: #a66036; font-size: .76rem; font-weight: 800; letter-spacing: .13em; }
+.cartero-lead { max-width: 680px; font-size: 1.1rem; }
+.cartero-event, .cartero-prices, .cartero-card { margin-top: 1.25rem; border-radius: 16px; padding: clamp(1.25rem, 4vw, 2rem); }
+.cartero-event { color: #fff; background: #1f5948; }
+.cartero-event h2 { color: #fff; }
+.cartero-event p, .cartero-prices p:last-child { margin-bottom: 0; }
+.cartero-prices { background: #eee8d9; }
+.cartero-card { background: #fff; border: 1px solid #dfe9e2; box-shadow: 0 12px 36px rgb(24 62 46 / 6%); }
+.cartero-form { display: grid; gap: 1.15rem; }
+.cartero-form h2 { margin-bottom: 0; }
+.cartero-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.cartero-quantities { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cartero-page label { display: grid; gap: .4rem; font-weight: 650; font-size: .93rem; }
+.cartero-page input:not([type='radio']), .cartero-page textarea { box-sizing: border-box; width: 100%; border: 1px solid #aabdb2; background: #fff; color: #1c3029; border-radius: 8px; padding: .75rem; font: inherit; font-weight: 400; }
+.cartero-page input:focus-visible, .cartero-page textarea:focus-visible, .cartero-page button:focus-visible { outline: 3px solid #d9934f; outline-offset: 2px; }
+.cartero-page fieldset { border: 0; padding: 0; margin: 0; }
+.cartero-page legend { font-weight: 700; margin-bottom: .65rem; }
+.cartero-page label.cartero-radio { display: inline-flex; align-items: center; gap: .45rem; margin: 0 1.25rem .45rem 0; font-weight: 500; }
+.cartero-page input[type='radio'] { accent-color: #1f5948; width: 1.1rem; height: 1.1rem; }
+.cartero-total { background: #f3f7f4; padding: .8rem 1rem; border-radius: 8px; margin: 0; }
+.cartero-button { border: 0; border-radius: 9px; background: #1e5948; color: #fff; padding: .85rem 1.2rem; font: inherit; font-weight: 700; cursor: pointer; justify-self: start; }
+.cartero-button:hover:not(:disabled) { background: #143e32; }
+.cartero-button:disabled { opacity: .55; cursor: not-allowed; }
+.cartero-button-secondary { margin-top: .9rem; }
+.cartero-alert, .cartero-success, .cartero-note { padding: 1rem; border-radius: 9px; }
+.cartero-alert { background: #fff1eb; color: #8b321f; }
+.cartero-success { background: #e8f5eb; color: #175c37; }
+.cartero-note { background: #f3f7f4; }
+.cartero-upload { border-top: 1px solid #dfe9e2; padding-top: 1.25rem; margin-top: 1.25rem; }
+.cartero-small { color: #53675e; font-size: .86rem; }
+@media (max-width: 560px) { .cartero-grid { grid-template-columns: 1fr; } .cartero-quantities { grid-template-columns: repeat(3, minmax(0,1fr)); gap: .45rem; } .cartero-quantities label { font-size: .8rem; } .cartero-quantities input { padding: .55rem !important; } }
