@@ -136,6 +136,22 @@ function attachmentName(original, mime) {
   const stem = name.replace(/\.[^.]*$/u, '').trim() || 'justificante';
   return `${stem}${extensions[mime]}`;
 }
+function proofResponseHeaders(res, proof, inline) {
+  res.set('Cache-Control', 'private, no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Security-Policy', inline
+    ? "default-src 'none'; sandbox; frame-ancestors 'none'"
+    : "default-src 'none'; sandbox");
+  if (inline) {
+    // No reflejar el nombre original ni otros metadatos en la vista previa.
+    res.set('Content-Disposition', 'inline');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Referrer-Policy', 'no-referrer');
+  } else {
+    res.attachment(attachmentName(proof.original_name, proof.mime_type));
+  }
+  res.type(proof.mime_type);
+}
 function proofNotFound() { return new HttpError(404, 'No se encontró el justificante.'); }
 
 function memberFamily(req, res, next) {
@@ -657,7 +673,9 @@ export function createTransferProofRouter() {
     return res.json({ ok: true, proofs });
   }));
 
-  router.get('/admin/transfer-proofs/:id/download', downloadLimit, requireAdmin, wrap(async (req, res) => {
+  // La descarga y la vista previa comparten todas las comprobaciones de acceso,
+  // almacenamiento y firma. Solo cambia la disposición y las cabeceras de vista.
+  const sendProof = inline => wrap(async (req, res) => {
     if (!proofIdPattern.test(req.params.id)) throw proofNotFound();
     if (proofStorageMode() === 'mysql') {
       const proof = await fetchMysqlProof(req.params.id);
@@ -665,11 +683,7 @@ export function createTransferProofRouter() {
           !Number.isSafeInteger(Number(proof.size_bytes)) || Number(proof.size_bytes) < 1 ||
           Number(proof.size_bytes) > MAX_PROOF_BYTES || proof.content.length !== Number(proof.size_bytes) ||
           detectProofType(proof.content) !== proof.mime_type) throw proofNotFound();
-      res.set('Cache-Control', 'private, no-store');
-      res.set('X-Content-Type-Options', 'nosniff');
-      res.set('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.attachment(attachmentName(proof.original_name, proof.mime_type));
-      res.type(proof.mime_type);
+      proofResponseHeaders(res, proof, inline);
       return res.send(proof.content);
     }
     const [rows] = await db.execute(`SELECT stored_name, original_name, mime_type, size_bytes FROM transfer_proofs
@@ -692,18 +706,18 @@ export function createTransferProofRouter() {
       const header = Buffer.alloc(Math.min(8, stat.size));
       await file.read(header, 0, header.length, 0);
       if (detectProofType(header) !== proof.mime_type) throw proofNotFound();
-      res.set('Cache-Control', 'private, no-store');
-      res.set('X-Content-Type-Options', 'nosniff');
-      res.set('Content-Security-Policy', "default-src 'none'; sandbox");
-      res.attachment(attachmentName(proof.original_name, proof.mime_type));
-      res.type(proof.mime_type);
+      proofResponseHeaders(res, proof, inline);
       res.set('Content-Length', String(stat.size));
       await pipeline(file.createReadStream({ start: 0, end: stat.size - 1, autoClose: false }), res);
     } finally {
       if (file) await file.close().catch(() => {});
       await dir.close().catch(() => {});
     }
-  }));
+  });
+  router.get('/admin/transfer-proofs/:id/download', downloadLimit, requireAdmin, sendProof(false));
+  router.get('/admin/transfer-proofs/:id/view',
+    (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); },
+    downloadLimit, requireAdmin, sendProof(true));
   return router;
 }
 

@@ -27,6 +27,7 @@ function syntheticDatabase() {
       orders: [
         { event_id: 42, family_id: 1, member_qty: 1, status: 'paid', expires_at: null },
         { event_id: 42, family_id: 1, member_qty: 2, status: 'pending', expires_at: null },
+        { event_id: 42, family_id: 1, member_qty: 3, status: 'needs_review', expires_at: null },
         { event_id: 42, family_id: 1, member_qty: 9, status: 'pending', expires_at: 'expired' },
         { event_id: 42, family_id: 1, member_qty: 9, status: 'cancelled', expires_at: null },
         { event_id: 42, family_id: 2, member_qty: 7, status: 'paid', expires_at: null },
@@ -80,7 +81,7 @@ function syntheticDatabase() {
         const rows = fake.state.events.filter(event => event.published === 1).map(event => {
           const rsvp = fake.state.rsvps.find(row => row.event_id === event.id && row.family_id === familyId);
           const orders = fake.state.orders.filter(order => order.event_id === event.id && order.family_id === familyId &&
-            (order.status === 'paid' || (order.status === 'pending' && order.expires_at !== 'expired')));
+            (['paid', 'needs_review'].includes(order.status) || (order.status === 'pending' && order.expires_at !== 'expired')));
           return { ...event, rsvp: rsvp?.attending ?? 0,
             memberLimit: String(fake.state.members.filter(member => member.family_id === familyId).length),
             memberBooked: String(orders.reduce((sum, order) => sum + order.member_qty, 0)) };
@@ -170,7 +171,7 @@ test('familias pending y active conservan eventos y formato antiguo sin cabecera
     const response = await request();
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { ok: true, events: [
-      { id: 42, title: 'Evento publicado', starts_at: '2026-12-10 12:00:00', published: 1, rsvp: true, memberLimit: 2, memberBooked: 3 },
+      { id: 42, title: 'Evento publicado', starts_at: '2026-12-10 12:00:00', published: 1, rsvp: true, memberLimit: 2, memberBooked: 6 },
       { id: 43, title: 'Otro evento', starts_at: '2026-12-11 12:00:00', published: 1, rsvp: false, memberLimit: 2, memberBooked: 0 },
     ] });
     const tx = fake.calls.filter(call => call.operation === 'tx');
@@ -181,7 +182,7 @@ test('familias pending y active conservan eventos y formato antiguo sin cabecera
     assert.match(tx[2].sql, /FROM family_members/);
     assert.match(tx[2].sql, /FROM ticket_orders/);
     assert.match(tx[2].sql, /LEFT JOIN event_rsvps/);
-    assert.match(tx[2].sql, /t\.status = 'paid'.*t\.status = 'pending'.*UTC_TIMESTAMP\(\)/);
+    assert.match(tx[2].sql, /t\.status IN \('paid',\s*'needs_review'\).*t\.status = 'pending'.*UTC_TIMESTAMP\(\)/);
     assert.match(tx[2].sql, /WHERE e\.published = 1 ORDER BY e\.starts_at ASC, e\.id ASC$/);
     assert.deepEqual(fake.calls.map(call => call.operation), ['pool', 'getConnection', 'begin', 'tx', 'tx', 'tx', 'commit', 'release']);
   });

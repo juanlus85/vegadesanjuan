@@ -3,7 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const files = ['schema.sql', 'history.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'registration_details.sql', 'admin_family_contacts.sql', 'event_attendance_details.sql', 'proof_payment_links.sql', 'manual_bank_references.sql'];
+// CSV requiere el alta v2; checkout requiere asistencia y comunicaciones.
+const files = ['schema.sql', 'history.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'registration_details.sql', 'admin_family_contacts.sql', 'event_attendance_details.sql', 'proof_payment_links.sql', 'manual_bank_references.sql', 'event_communications.sql', 'family_csv_import.sql', 'event_card_checkout.sql'];
 const linkTable = 'transfer_proof_payment_links';
 const checkName = 'chk_proof_link_exactly_one';
 const manualTable = 'stripe_manual_intents';
@@ -152,6 +153,7 @@ async function checkExistingParents(connection, existing) {
   const parents = [
     ['families', ['id']],
     ['users', ['id']],
+    ['events', ['id']],
     ['charges', ['id', 'family_id']],
     ['ticket_orders', ['id', 'family_id']],
     ['transfer_proofs', ['id', 'family_id']],
@@ -434,8 +436,290 @@ async function checkManualTable(connection, existing) {
   if (invalid.length) throw new Error(`Hay filas inválidas o referencias huérfanas en ${manualTable}; revisar manualmente.`);
 }
 
+// IF NOT EXISTS tampoco repara las tablas compartidas con la conciliación Stripe.
+// Este contrato es deliberadamente el del v1.2.0 publicado, no el de una BD
+// hipotética: no se transforma ninguna de estas tablas salvo las tres columnas
+// históricas ya tratadas por stripeColumnPreflight/migrateStripeColumns.
+const sharedCol = (type, nullable = false, collation = null, defaultValue = nullable ? 'null' : 'none') =>
+  ({ type, nullable, collation, defaultValue });
+const sharedBigint = 'bigint unsigned', sharedInt = 'int unsigned', sharedText = 'utf8mb4_unicode_ci', sharedId = 'utf8mb4_bin';
+const sharedStripeTables = {
+  families: {
+    columns: {
+      id: sharedCol(sharedBigint), address: sharedCol('varchar(255)', false, sharedText),
+      phone: sharedCol('varchar(40)', false, sharedText, ''),
+      status: sharedCol("enum('pending','active','inactive')", false, sharedText, 'pending'),
+      payment_method: sharedCol("enum('manual','card')", false, sharedText, 'manual'),
+      stripe_customer_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_subscription_id: sharedCol('varchar(255)', true, 'migrating'),
+      created_at: sharedCol('datetime', false, null, 'now'), updated_at: sharedCol('datetime', false, null, 'now-update'),
+    },
+    pk: 'id', unique: [], migratingUnique: 'stripe_subscription_id', fks: [],
+  },
+  ticket_orders: {
+    columns: {
+      id: sharedCol(sharedBigint), event_id: sharedCol(sharedBigint), family_id: sharedCol(sharedBigint),
+      member_qty: sharedCol(sharedInt), guest_qty: sharedCol(sharedInt), amount_cents: sharedCol(sharedInt),
+      status: sharedCol("enum('pending','paid','expired','cancelled','refunded','needs_review')", false, sharedText, 'pending'),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedId), expires_at: sharedCol('datetime', true),
+      created_at: sharedCol('datetime', false, null, 'now'),
+    },
+    pk: 'id', unique: [['stripe_session_id']], allowedUnique: [['id', 'family_id']],
+    fks: [['event_id', 'events'], ['family_id', 'families']],
+  },
+  payments: {
+    columns: {
+      id: sharedCol(sharedBigint), family_id: sharedCol(sharedBigint), charge_id: sharedCol(sharedBigint, true),
+      ticket_order_id: sharedCol(sharedBigint, true), amount_cents: sharedCol(sharedInt),
+      provider: sharedCol("enum('manual','stripe')", false, sharedText),
+      status: sharedCol("enum('pending','paid','failed','refunded','needs_review')", false, sharedText, 'pending'),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_payment_intent_id: sharedCol('varchar(255)', true, 'migrating'),
+      stripe_invoice_id: sharedCol('varchar(255)', true, sharedId), reference: sharedCol('varchar(255)', true, sharedText),
+      paid_at: sharedCol('datetime', true), created_at: sharedCol('datetime', false, null, 'now'),
+    },
+    pk: 'id', unique: [['stripe_session_id'], ['stripe_invoice_id']], migratingUnique: 'stripe_payment_intent_id',
+    fks: [['family_id', 'families'], ['charge_id', 'charges'], ['ticket_order_id', 'ticket_orders']],
+  },
+  subscription_attempts: {
+    columns: {
+      id: sharedCol(sharedBigint), family_id: sharedCol(sharedBigint), user_id: sharedCol(sharedBigint),
+      consent_version: sharedCol('varchar(64)', false, sharedText), consent_text: sharedCol('text', false, sharedText),
+      consented_at_utc: sharedCol('datetime'), trial_end: sharedCol(sharedBigint), session_expires_at: sharedCol(sharedBigint),
+      state: sharedCol("enum('created','open','completed','expired','cancelled','needs_review')", false, sharedText, 'created'),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedId), stripe_customer_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_subscription_id: sharedCol('varchar(255)', true, 'migrating'),
+      created_at_utc: sharedCol('datetime'), updated_at_utc: sharedCol('datetime'),
+    },
+    pk: 'id', unique: [['family_id'], ['stripe_session_id'], ['stripe_customer_id']], migratingUnique: 'stripe_subscription_id',
+    fks: [['family_id', 'families'], ['user_id', 'users']],
+  },
+  stripe_events: {
+    columns: { event_id: sharedCol('varchar(255)', false, sharedId), event_type: sharedCol('varchar(120)', false, sharedText),
+      processed_at: sharedCol('datetime', false, null, 'now') },
+    pk: 'event_id', unique: [], fks: [],
+  },
+};
+
+function sharedDefaultMatches(value, expected, isMaria) {
+  if (expected === 'null' || expected === 'none') return value == null || (isMaria && value === 'NULL');
+  if (expected === 'now' || expected === 'now-update') return typeof value === 'string' && noticeCurrentTimestamp.test(value.trim());
+  return isMaria ? value === `'${expected}'` : value === expected;
+}
+
+// TRIGGERS puede devolver cero filas cuando la cuenta no tiene visibilidad.
+// Exigir concesión directa global, de esquema o de tabla; no inferir privilegios
+// de roles activables ni interpretar SHOW GRANTS. Se falla cerrado si no se puede
+// demostrar, también para tablas aún ausentes antes de ejecutar cualquier DDL.
+async function requireSharedTriggerVisibility(connection, table, isMaria) {
+  const [[identity]] = await connection.query('SELECT CURRENT_USER() AS identity');
+  const account = identity?.identity || '';
+  const at = account.lastIndexOf('@');
+  if (at < 1 || /['\\]/.test(account)) throw new Error(`No se puede comprobar visibilidad de triggers en ${table}; revisar privilegios.`);
+  const grantee = `'${account.slice(0, at)}'@'${account.slice(at + 1)}'`;
+  // MySQL permite revocaciones parciales de privilegios globales por esquema.
+  // Sin interpretar SQL de concesiones, cualquier REVOKE impide demostrar el
+  // alcance efectivo de TRIGGER; fail closed, incluso si USER_PRIVILEGES lo lista.
+  if (!isMaria) {
+    const [showGrants] = await connection.query('SHOW GRANTS FOR CURRENT_USER');
+    if (!showGrants.length || showGrants.some(row => Object.values(row).some(value => typeof value === 'string' && /^\s*REVOKE\b/i.test(value)))) {
+      throw new Error(`No se puede comprobar visibilidad de triggers en ${table} por revocaciones parciales; revisar privilegios.`);
+    }
+  }
+  const [grants] = await connection.query(`SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=? AND PRIVILEGE_TYPE='TRIGGER'
+    UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=? AND PRIVILEGE_TYPE='TRIGGER' AND TABLE_SCHEMA=DATABASE()
+    UNION ALL SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=? AND PRIVILEGE_TYPE='TRIGGER' AND TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? LIMIT 1`,
+  [grantee, grantee, grantee, table]);
+  if (!grants.length) throw new Error(`No se puede comprobar visibilidad de triggers en ${table}: falta concesión directa TRIGGER; revisar privilegios.`);
+}
+
+async function checkSharedStripeTable(connection, table, spec, isMaria, requireAll) {
+  const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+    COLLATION_NAME AS collation, EXTRA AS extra, COLUMN_DEFAULT AS default_value FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?`, [table]);
+  if (columns.length !== Object.keys(spec.columns).length) throw new Error(`Las columnas de ${table} no coinciden con el contrato compartido de Stripe.`);
+  for (const [name, expected] of Object.entries(spec.columns)) {
+    const c = columns.find(row => row.name === name);
+    const type = String(c?.type || '').toLowerCase().replace(/\b(bigint|int)\(\d+\)/g, '$1').replace(/^datetime\(0\)$/, 'datetime');
+    // DEFAULT_GENERATED en MySQL indica un default de fecha, no columna generada.
+    const extra = String(c?.extra || '').replace(/\bDEFAULT_GENERATED\b/gi, '').trim().toLowerCase();
+    const extraOK = expected.defaultValue === 'now-update'
+      ? /^on\s+update\s+current_timestamp(?:\(\s*0?\s*\))?$/.test(extra)
+      : extra === (name === 'id' && table !== 'stripe_events' ? 'auto_increment' : '');
+    const collationOK = expected.collation === 'migrating'
+      ? (requireAll ? c?.collation === sharedId : [sharedId, sharedText].includes(c?.collation))
+      : (c?.collation || null) === expected.collation;
+    if (!c || type !== expected.type || c.nullable !== (expected.nullable ? 'YES' : 'NO') ||
+        !collationOK || !extraOK || !sharedDefaultMatches(c.default_value, expected.defaultValue, isMaria)) {
+      throw new Error(`La columna ${table}.${name} no coincide con el contrato compartido de Stripe.`);
+    }
+  }
+  const indexes = await indexesOf(connection, table);
+  if (!isFullUniqueColumn(indexes.get('PRIMARY'), spec.pk)) throw new Error(`La clave primaria de ${table} es incompatible con Stripe.`);
+  const required = [...spec.unique, ...(requireAll && spec.migratingUnique ? [[spec.migratingUnique]] : [])];
+  for (const cols of required) {
+    if (![...indexes.values()].some(rows => rows.length === cols.length && rows.every((r, i) =>
+      r.column_name === cols[i] && Number(r.seq) === i + 1 && Number(r.non_unique) === 0 && r.sub_part == null))) {
+      throw new Error(`Falta UNIQUE completo de ${table}.${cols.join(',')}, necesario para Stripe.`);
+    }
+  }
+  // Un UNIQUE adicional, incluso funcional o de prefijo, puede hacer que el
+  // webhook trate otro conflicto como evento duplicado. No adivinar su intención.
+  const allowed = [[spec.pk], ...spec.unique, ...(spec.allowedUnique || []), ...(spec.migratingUnique ? [[spec.migratingUnique]] : [])];
+  for (const [name, rows] of indexes) {
+    if (rows.some(r => Number(r.non_unique) === 0) && !allowed.some(cols => rows.length === cols.length &&
+      rows.every((r, i) => r.column_name === cols[i] && Number(r.seq) === i + 1 && Number(r.non_unique) === 0 && r.sub_part == null))) {
+      throw new Error(`UNIQUE inesperado o parcial ${name} en ${table}; revisar el contrato de Stripe.`);
+    }
+  }
+  // Los índices no demuestran por sí solos que sesiones históricas con
+  // unique_checks=0 no hayan dejado datos dudosos. Los identificadores fijos
+  // usan su collation ya comprobada. Los tres campos migrables se comprueban
+  // aparte con la collation destino en stripeColumnPreflight.
+  for (const cols of [[spec.pk], ...spec.unique]) {
+    const names = cols.map(name => `\`${name}\``);
+    const [duplicates] = await connection.query(`SELECT 1 FROM \`${table}\` WHERE ${names.map(name => `${name} IS NOT NULL`).join(' AND ')}
+      GROUP BY ${names.join(', ')} HAVING COUNT(*) > 1 LIMIT 1`);
+    if (duplicates.length) throw new Error(`Hay valores duplicados en ${table}.${cols.join(',')}; revisar antes de usar Stripe.`);
+  }
+  const [foreign] = await connection.query(`SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name,
+    k.REFERENCED_TABLE_NAME AS parent_table, k.REFERENCED_COLUMN_NAME AS parent_column,
+    k.REFERENCED_TABLE_SCHEMA AS parent_schema, DATABASE() AS current_schema, k.ORDINAL_POSITION AS position,
+    r.UPDATE_RULE AS update_rule, r.DELETE_RULE AS delete_rule FROM information_schema.KEY_COLUMN_USAGE k
+    JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA
+      AND r.TABLE_NAME=k.TABLE_NAME AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA=DATABASE() AND k.TABLE_NAME=? AND k.REFERENCED_TABLE_NAME IS NOT NULL`, [table]);
+  if (foreign.length !== spec.fks.length || spec.fks.some(([column, parent]) => !foreign.some(f =>
+    f.column_name === column && f.parent_table === parent && f.parent_column === 'id' &&
+    f.parent_schema === f.current_schema && Number(f.position) === 1 &&
+    ['RESTRICT', 'NO ACTION'].includes(f.update_rule) && ['RESTRICT', 'NO ACTION'].includes(f.delete_rule)))) {
+    throw new Error(`Las claves foráneas de ${table} son incompatibles con Stripe.`);
+  }
+  const [triggers] = await connection.query('SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE=?', [table]);
+  const [checks] = await connection.query("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND CONSTRAINT_TYPE='CHECK'", [table]);
+  if (triggers.length || checks.length) throw new Error(`Hay triggers o CHECK no previstos en ${table}; revisar antes de usar Stripe.`);
+  // Una FK presente no prueba que no hubiera sesiones anteriores con checks=0.
+  const invalidQueries = {
+    families: `SELECT 1 FROM families WHERE status NOT IN ('pending','active','inactive') OR payment_method NOT IN ('manual','card') LIMIT 1`,
+    ticket_orders: `SELECT 1 FROM ticket_orders t LEFT JOIN families f ON f.id=t.family_id LEFT JOIN events e ON e.id=t.event_id
+      WHERE f.id IS NULL OR e.id IS NULL OR t.status NOT IN ('pending','paid','expired','cancelled','refunded','needs_review') LIMIT 1`,
+    payments: `SELECT 1 FROM payments p LEFT JOIN families f ON f.id=p.family_id
+      LEFT JOIN charges c ON c.id=p.charge_id AND c.family_id=p.family_id
+      LEFT JOIN ticket_orders t ON t.id=p.ticket_order_id AND t.family_id=p.family_id
+      WHERE f.id IS NULL OR (p.charge_id IS NOT NULL AND c.id IS NULL) OR (p.ticket_order_id IS NOT NULL AND t.id IS NULL)
+        OR (p.charge_id IS NOT NULL AND p.ticket_order_id IS NOT NULL)
+        OR p.status NOT IN ('pending','paid','failed','refunded','needs_review') OR p.provider NOT IN ('manual','stripe') LIMIT 1`,
+    subscription_attempts: `SELECT 1 FROM subscription_attempts a LEFT JOIN families f ON f.id=a.family_id LEFT JOIN users u ON u.id=a.user_id
+      WHERE f.id IS NULL OR u.id IS NULL OR a.state NOT IN ('created','open','completed','expired','cancelled','needs_review') LIMIT 1`,
+  };
+  if (invalidQueries[table]) {
+    const [invalid] = await connection.query(invalidQueries[table]);
+    if (invalid.length) throw new Error(`Hay filas inválidas, huérfanas o de otra familia en ${table}; revisar manualmente.`);
+  }
+}
+
+// CREATE IF NOT EXISTS no valida tablas ya presentes. Comprobar las tres tablas
+// tanto antes de cualquier DDL como después, incluyendo la clave de idempotencia.
+const noticeTables = {
+  event_notification_templates: {
+    pk: 'event_id',
+    columns: [['event_id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'], ['pending_text', /^text$/i, 'NO'],
+      ['confirmed_text', /^text$/i, 'NO'], ['updated_at', /^datetime(?:\(0\))?$/i, 'NO']],
+    defaults: { updated_at: ['current_timestamp', true] },
+    fks: [['event_id', 'events']],
+  },
+  event_ticket_deliveries: {
+    pk: 'order_id',
+    columns: [['order_id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'], ['delivered', /^tinyint(?:\(1\))?$/i, 'NO'],
+      ['delivered_at', /^datetime(?:\(0\))?$/i, 'YES'], ['delivered_by', /^bigint(?:\(\d+\))? unsigned$/i, 'YES']],
+    fks: [['order_id', 'ticket_orders'], ['delivered_by', 'users']],
+  },
+  event_notice_outbox: {
+    pk: 'id',
+    columns: [['id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'], ['event_id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'],
+      ['order_id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'], ['family_id', /^bigint(?:\(\d+\))? unsigned$/i, 'NO'],
+      ['recipient_user_id', /^bigint(?:\(\d+\))? unsigned$/i, 'YES'], ['kind', /^enum\('pending','confirmed'\)$/i, 'NO'],
+      ['recipient_role', /^enum\('member','organization'\)$/i, 'NO'], ['recipient_key', /^varchar\(80\)$/i, 'NO', 'ascii_bin'],
+      ['recipient_email', /^varchar\(254\)$/i, 'YES'], ['subject', /^varchar\(100\)$/i, 'NO'], ['body', /^mediumtext$/i, 'NO'],
+      ['state', /^enum\('queued','sending','accepted','rejected','unknown','needs_review','superseded'\)$/i, 'NO'],
+      ['reason', /^varchar\(64\)$/i, 'YES', 'ascii_bin'], ['attempts', /^int(?:\(\d+\))? unsigned$/i, 'NO'],
+      ['created_at', /^datetime(?:\(0\))?$/i, 'NO'], ['claimed_at', /^datetime(?:\(0\))?$/i, 'YES'], ['completed_at', /^datetime(?:\(0\))?$/i, 'YES']],
+    // La inserción del worker omite estas columnas; las fechas de reclamación y
+    // finalización solo deben existir después de las transiciones respectivas.
+    defaults: { attempts: ['zero', false], created_at: ['current_timestamp', false],
+      claimed_at: ['null', false], completed_at: ['null', false] },
+    fks: [['event_id', 'events'], ['order_id', 'ticket_orders'], ['family_id', 'families'], ['recipient_user_id', 'users']],
+  },
+};
+// DATETIME del diseño no tiene fracciones: CURRENT_TIMESTAMP, () y (0) son
+// equivalentes, pero (1)..(6), otros valores y expresiones no lo son. No se
+// ejecuta ni interpreta SQL arbitrario obtenido de information_schema.
+const noticeCurrentTimestamp = /^current_timestamp(?:\(\s*0?\s*\))?$/i;
+function checkNoticeDefault(table, column, c, expected, onUpdate, isMaria) {
+  const value = c.default_value;
+  const ok = expected === 'zero' ? (value === 0 || value === '0')
+    : expected === 'null' ? (value === null || (isMaria && value === 'NULL'))
+      : typeof value === 'string' && noticeCurrentTimestamp.test(value.trim());
+  const extra = c.extra || '';
+  const updateClauses = extra.match(/\bon\s+update\b/gi) || [];
+  const updatesNow = updateClauses.length === 1 &&
+    /(?:^|\s)on\s+update\s+current_timestamp(?:\(\s*0?\s*\))?(?=\s|$)/i.test(extra);
+  if (!ok || (onUpdate ? !updatesNow : updateClauses.length !== 0)) {
+    const description = expected === 'zero' ? '0' : expected === 'null' ? 'NULL' : 'CURRENT_TIMESTAMP';
+    throw new Error(`El DEFAULT de ${table}.${column} debe ser ${description}${onUpdate ? ' con ON UPDATE CURRENT_TIMESTAMP' : ' sin ON UPDATE'}; revisar antes del DDL.`);
+  }
+}
+async function checkNoticeTable(connection, table, spec, isMaria) {
+  const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+    COLLATION_NAME AS collation, EXTRA AS extra, COLUMN_DEFAULT AS default_value FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [table]);
+  if (columns.length !== spec.columns.length) throw new Error(`Las columnas de ${table} no coinciden con el diseño de avisos.`);
+  for (const [name, type, nullable, collation] of spec.columns) {
+    const c = columns.find(row => row.name === name);
+    // MySQL usa DEFAULT_GENERATED para CURRENT_TIMESTAMP: no es una columna
+    // generada. Las columnas VIRTUAL/STORED GENERATED siguen rechazándose.
+    const generated = /generated/i.test((c?.extra || '').replace(/\bDEFAULT_GENERATED\b/gi, ''));
+    if (!c || !type.test(c.type || '') || c.nullable !== nullable || generated ||
+        (collation && c.collation !== collation) || (name === 'id' && table === 'event_notice_outbox' && !/auto_increment/i.test(c.extra || ''))) {
+      throw new Error(`La columna ${table}.${name} no coincide con el diseño de avisos.`);
+    }
+    if (spec.defaults?.[name]) checkNoticeDefault(table, name, c, ...spec.defaults[name], isMaria);
+  }
+  const indexes = await indexesOf(connection, table);
+  if (!isFullUniqueColumn(indexes.get('PRIMARY'), spec.pk)) throw new Error(`La clave primaria de ${table} es incompatible.`);
+  if (table === 'event_notice_outbox' && ![...indexes.values()].some(rows => rows.length === 3 &&
+    rows.every((row, i) => row.column_name === ['order_id', 'kind', 'recipient_key'][i] &&
+      Number(row.seq) === i + 1 && Number(row.non_unique) === 0 && row.sub_part == null))) {
+    throw new Error('Falta UNIQUE completo por pedido, tipo y destinatario en event_notice_outbox.');
+  }
+  const [fks] = await connection.query(`SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name,
+    k.REFERENCED_TABLE_NAME AS parent_table, k.REFERENCED_COLUMN_NAME AS parent_column,
+    k.REFERENCED_TABLE_SCHEMA AS parent_schema, DATABASE() AS current_schema, k.ORDINAL_POSITION AS position,
+    r.UPDATE_RULE AS update_rule, r.DELETE_RULE AS delete_rule FROM information_schema.KEY_COLUMN_USAGE k
+    JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA
+      AND r.TABLE_NAME=k.TABLE_NAME AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA=DATABASE() AND k.TABLE_NAME=? AND k.REFERENCED_TABLE_NAME IS NOT NULL`, [table]);
+  if (fks.length !== spec.fks.length || spec.fks.some(([column, parent]) => !fks.some(f => f.column_name === column &&
+    f.parent_table === parent && f.parent_column === 'id' && f.parent_schema === f.current_schema && Number(f.position) === 1 &&
+    ['RESTRICT', 'NO ACTION'].includes(f.update_rule) && ['RESTRICT', 'NO ACTION'].includes(f.delete_rule)))) {
+    throw new Error(`Las claves foráneas de ${table} son incompatibles.`);
+  }
+  if (table === 'event_notice_outbox') {
+    const [bad] = await connection.query(`SELECT 1 FROM event_notice_outbox n
+      LEFT JOIN ticket_orders o ON o.id=n.order_id LEFT JOIN events e ON e.id=n.event_id
+      LEFT JOIN families f ON f.id=n.family_id LEFT JOIN users u ON u.id=n.recipient_user_id
+      WHERE o.id IS NULL OR e.id IS NULL OR f.id IS NULL OR o.event_id<>n.event_id OR o.family_id<>n.family_id
+        OR (n.recipient_user_id IS NOT NULL AND u.id IS NULL) LIMIT 1`);
+    if (bad.length) throw new Error('Hay avisos huérfanos o incompatibles con su pedido; revisar manualmente.');
+  }
+}
+
 export async function verifySchema(connection, isMaria, tableNames, requireAll = false) {
   const existing = await checkEngines(connection, tableNames);
+  if (Object.keys(sharedStripeTables).some(table => tableNames.includes(table))) {
+    const [uniqueChecks] = await connection.query('SELECT @@SESSION.unique_checks AS enabled');
+    if (Number(uniqueChecks[0]?.enabled) !== 1) throw new Error('unique_checks está desactivado en la sesión; revisar antes del DDL.');
+  }
   if (requireAll) {
     for (const name of tableNames) if (!existing.has(name)) throw new Error(`Falta la tabla ${name} después del DDL.`);
   }
@@ -446,10 +730,19 @@ export async function verifySchema(connection, isMaria, tableNames, requireAll =
   for (const spec of stripeColumns) {
     if (existing.has(spec.table)) await stripeColumnPreflight(connection, spec, isMaria, requireAll, requireAll);
   }
+  for (const [table, spec] of Object.entries(sharedStripeTables)) {
+    if (tableNames.includes(table) || existing.has(table)) await requireSharedTriggerVisibility(connection, table, isMaria);
+    if (existing.has(table)) await checkSharedStripeTable(connection, table, spec, isMaria, requireAll);
+    else if (requireAll && tableNames.includes(table)) throw new Error(`Falta la tabla compartida de Stripe ${table}.`);
+  }
   if (existing.has(manualTable)) await checkManualTable(connection, existing);
   else if (requireAll) throw new Error(`Falta la tabla ${manualTable}.`);
   if (existing.has(linkTable)) await checkLinkTable(connection, isMaria);
   else if (requireAll) throw new Error(`Falta la tabla ${linkTable}.`);
+  for (const [table, spec] of Object.entries(noticeTables)) {
+    if (existing.has(table)) await checkNoticeTable(connection, table, spec, isMaria);
+    else if (requireAll && tableNames.includes(table)) throw new Error(`Falta la tabla ${table}.`);
+  }
 }
 
 async function main() {
@@ -459,6 +752,10 @@ async function main() {
     return;
   }
   const { default: db } = await import('../server/lib/db.js');
+  // El inspector CSV importa la aplicación y su pool: cargarlo solo tras
+  // comprobar DATABASE_URL, sin afectar a quienes importan verifySchema.
+  const { inspectFamilyCsvImportSchema } = await import('../server/lib/family-csv-import.js');
+  const { assertEventCardOwnSchema } = await import('../server/lib/event-card-schema.js');
   let connection, transactionStarted = false, ddlStarted = false;
   try {
     const migrations = [];
@@ -475,6 +772,10 @@ async function main() {
     connection = await db.getConnection();
     const { isMaria } = await inspectServer(connection);
     await verifySchema(connection, isMaria, [...tableNames]);
+    // IF NOT EXISTS no corrige tablas incompatibles; validar todos los bloques
+    // presentes antes incluso de ejecutar el primer CREATE, ALTER o INSERT.
+    await assertEventCardOwnSchema(connection, { allowMissing: true });
+    await inspectFamilyCsvImportSchema(connection, { requireAll: false });
     console.warn('Aviso: el DDL confirma implícitamente y puede bloquear tablas. Hacer copia y planificar ventana; un error posterior no revierte el esquema ya aplicado.');
     console.warn('CHECK y claves foráneas se verifican solo en esta sesión: deben estar activos en todas las sesiones escritoras. Evitar cambios y escrituras concurrentes durante la migración.');
     // PREPARE y variables de sesión requieren la misma conexión dedicada.
@@ -486,6 +787,8 @@ async function main() {
     // Revalidar la sesión, restricciones y esquema real tras CREATE IF NOT EXISTS.
     await inspectServer(connection);
     await verifySchema(connection, isMaria, [...tableNames], true);
+    await assertEventCardOwnSchema(connection);
+    await inspectFamilyCsvImportSchema(connection, { requireAll: true });
     await connection.beginTransaction();
     transactionStarted = true;
     const [mark] = await connection.execute('INSERT IGNORE INTO app_migrations (migration_key) VALUES (?)', ['2026-cartero-real-draft']);

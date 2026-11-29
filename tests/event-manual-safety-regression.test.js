@@ -26,9 +26,9 @@ test('eventos y cargos: transacciones reales en MariaDB sintético aislado', { s
     if (proc && proc.exitCode === null) { proc.kill('SIGTERM'); await Promise.race([new Promise(resolve => proc.once('exit', resolve)), sleep(5000)]); }
     await rm(dir, { recursive: true, force: true });
   });
-  const init = spawnSync('mariadb-install-db', ['--no-defaults', `--datadir=${dir}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { encoding: 'utf8', timeout: 40000 });
+  const init = spawnSync('mariadb-install-db', ['--no-defaults', `--tmpdir=${dir}`, `--datadir=${dir}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { encoding: 'utf8', timeout: 40000 });
   assert.equal(init.status, 0, init.stderr || init.stdout);
-  proc = spawn('mariadbd', ['--no-defaults', `--datadir=${dir}`, `--socket=${dir}/mysql.sock`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, `--port=${port}`, '--bind-address=127.0.0.1', '--skip-grant-tables', '--skip-log-bin'], { stdio: 'ignore' });
+  proc = spawn('mariadbd', ['--no-defaults', `--tmpdir=${dir}`, `--datadir=${dir}`, `--socket=${dir}/mysql.sock`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, `--port=${port}`, '--bind-address=127.0.0.1', '--skip-grant-tables', '--skip-log-bin'], { stdio: 'ignore' });
   let last;
   for (let i = 0; i < 150; i++) {
     try { sql = await mysql.createConnection({ host: '127.0.0.1', port, user: 'root', multipleStatements: true }); break; }
@@ -36,7 +36,7 @@ test('eventos y cargos: transacciones reales en MariaDB sintético aislado', { s
   }
   assert.ok(sql, `No arrancó MariaDB temporal: ${last?.message}`);
   await sql.query('CREATE DATABASE event_synthetic; USE event_synthetic');
-  for (const name of ['schema.sql', 'event_attendance_details.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'proof_payment_links.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'manual_bank_references.sql', 'birth_dates.sql', 'registration_details.sql', 'payment_preferences.sql', 'admin_family_contacts.sql']) {
+  for (const name of ['schema.sql', 'event_attendance_details.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'proof_payment_links.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'manual_bank_references.sql', 'birth_dates.sql', 'registration_details.sql', 'payment_preferences.sql', 'admin_family_contacts.sql', 'event_communications.sql', 'event_card_checkout.sql']) {
     await sql.query(await readFile(new URL(`../database/${name}`, import.meta.url), 'utf8'));
   }
   await sql.query(`INSERT INTO families (id,address,status) VALUES (1,'Ficticia 1','active'),(2,'Ficticia 2','active'),(3,'Ficticia 3','active'),(4,'Ficticia 4','active'),(5,'Ficticia 5','active');

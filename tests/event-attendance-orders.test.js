@@ -20,9 +20,9 @@ test('RSVP y pedidos manuales sobre una base temporal aislada', { skip: !haveDb 
   const dir = await mkdtemp(join(tmpdir(), 'vega-event-test-'));
   const port = await unusedPort();
   let processDb, appServer, sql, pool;
-  const init = spawnSync('mariadb-install-db', ['--no-defaults', `--datadir=${dir}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { encoding: 'utf8', timeout: 40000 });
+  const init = spawnSync('mariadb-install-db', ['--no-defaults', `--tmpdir=${dir}`, `--datadir=${dir}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { encoding: 'utf8', timeout: 40000 });
   assert.equal(init.status, 0, init.stderr || init.stdout);
-  processDb = spawn('mariadbd', ['--no-defaults', `--datadir=${dir}`, `--socket=${dir}/mysql.sock`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, `--port=${port}`, '--bind-address=127.0.0.1', '--skip-grant-tables', '--skip-log-bin'], { stdio: 'ignore' });
+  processDb = spawn('mariadbd', ['--no-defaults', `--tmpdir=${dir}`, `--datadir=${dir}`, `--socket=${dir}/mysql.sock`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, `--port=${port}`, '--bind-address=127.0.0.1', '--skip-grant-tables', '--skip-log-bin'], { stdio: 'ignore' });
   t.after(async () => {
     if (appServer) await new Promise(resolve => appServer.close(resolve));
     if (pool) await pool.end();
@@ -38,7 +38,7 @@ test('RSVP y pedidos manuales sobre una base temporal aislada', { skip: !haveDb 
   assert.ok(sql, `No arrancó la base temporal: ${lastError?.message}`);
   await sql.query('CREATE DATABASE event_test');
   await sql.query('USE event_test');
-  for (const file of ['schema.sql', 'event_attendance_details.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'proof_payment_links.sql', 'manual_bank_references.sql']) {
+  for (const file of ['schema.sql', 'event_attendance_details.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'proof_payment_links.sql', 'manual_bank_references.sql', 'event_communications.sql', 'event_card_checkout.sql']) {
     await sql.query(await readFile(new URL(`../database/${file}`, import.meta.url), 'utf8'));
   }
   await sql.query(`INSERT INTO families (id,address,status) VALUES (1,'Casa 1','active'),(2,'Casa 2','active');

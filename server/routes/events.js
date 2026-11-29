@@ -139,7 +139,7 @@ router.get('/member/events', requireUser, route(async (req, res) => {
       SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
         (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
         COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
-          AND (t.status = 'paid' OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
+          AND (t.status IN ('paid', 'needs_review') OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
       FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
       WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [family, family, family]);
     return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
@@ -193,6 +193,90 @@ router.post('/member/events/:id/rsvp/v2', (_req, res, next) => { res.set('Cache-
 
 const privateNoStore = (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
 const sessionChanged = () => new HttpError(409, 'Tu sesión, cuenta o familia ha cambiado; recarga la página o inicia sesión de nuevo.');
+const emptyNotificationSettings = Object.freeze({ pendingText: '', confirmedText: '' });
+
+function expectedAdmin(req) {
+  const id = positiveId(req.session.userId);
+  if (positiveId(req.get('X-Expected-User-Id')) !== id) throw sessionChanged();
+  return id;
+}
+async function checkLockedAdmin(conn, req, id) {
+  const [admins] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [id]);
+  if (admins.length !== 1 || Number(admins[0].id) !== id || Number(admins[0].active) !== 1 ||
+      admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== id) {
+    throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
+  }
+}
+function missingEventFeatureTable(error, table) {
+  return error?.code === 'ER_NO_SUCH_TABLE' &&
+    new RegExp(`^Table '[^']+\\.${table}' doesn't exist$`, 'i').test(error.sqlMessage || '');
+}
+function unavailableEventFeature(error, tables) {
+  if (tables.some(table => missingEventFeatureTable(error, table))) {
+    throw new HttpError(503, 'La funcionalidad de eventos no está instalada; consulta con administración.');
+  }
+  throw error;
+}
+async function requireTransactionalEventTables(conn, tables) {
+  const [found] = await conn.execute(`SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${tables.map(() => '?').join(', ')})`, tables);
+  if (tables.some(table => !found.some(row => row.TABLE_NAME === table && row.TABLE_TYPE === 'BASE TABLE' && String(row.ENGINE).toLowerCase() === 'innodb'))) {
+    throw new HttpError(503, 'El esquema de entradas requiere revisión antes de continuar.');
+  }
+}
+async function prepareManualOrderDetails(conn) {
+  const tables = ['event_ticket_order_details', 'event_card_attempts'];
+  try {
+    // Mantener bloqueos de metadatos hasta COMMIT, incluso en una tabla vacía.
+    await conn.execute('SELECT order_id, adult_qty, child_qty, guest_qty FROM event_ticket_order_details LIMIT 0 FOR UPDATE');
+    await conn.execute('SELECT order_id FROM event_card_attempts LIMIT 0 FOR UPDATE');
+  } catch (error) { unavailableEventFeature(error, tables); }
+  await requireTransactionalEventTables(conn, tables);
+}
+async function requireNoCardAttempt(conn, orderId) {
+  let attempts;
+  try {
+    [attempts] = await conn.execute('SELECT order_id FROM event_card_attempts WHERE order_id = ? FOR UPDATE', [orderId]);
+  } catch (error) { unavailableEventFeature(error, ['event_card_attempts']); }
+  await requireTransactionalEventTables(conn, ['event_card_attempts']);
+  // No confiar solo en expires_at/stripe_session_id: un intento de tarjeta
+  // aún sin sesión puede conservar ambos a NULL y estar pendiente de revisión.
+  if (attempts.length) throw new HttpError(409, 'El pedido tiene un intento de tarjeta y no se puede gestionar como transferencia manual.');
+}
+function notificationText(value) {
+  // Los mensajes se almacenan como texto, no como HTML ni como cabeceras.
+  // Mantener exactamente los espacios y saltos introducidos por administración.
+  if (typeof value !== 'string' || value.length > 4000 ||
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value) || /<\/?[a-z][^>]*>/i.test(value)) {
+    throw new HttpError(400, 'El mensaje debe ser texto plano de hasta 4000 caracteres.');
+  }
+  return value;
+}
+async function prepareEventNotices(conn) {
+  let notices;
+  try { notices = await import('../lib/event-notices.js'); }
+  catch (error) {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND') throw new HttpError(503, 'Los avisos de eventos no están disponibles; consulta con administración.');
+    throw error;
+  }
+  if (typeof notices.enqueueEventNotice !== 'function' || typeof notices.kickEventNotices !== 'function') {
+    throw new HttpError(503, 'Los avisos de eventos no están disponibles; consulta con administración.');
+  }
+  try {
+    // Obtener bloqueos de metadatos antes de cualquier escritura de la reserva
+    // o verificación; un DDL concurrente no puede retirar estas tablas hasta COMMIT.
+    await conn.execute('SELECT event_id FROM event_notification_templates LIMIT 0 FOR UPDATE');
+    await conn.execute('SELECT order_id FROM event_ticket_deliveries LIMIT 0 FOR UPDATE');
+    await conn.execute('SELECT id FROM event_notice_outbox LIMIT 0 FOR UPDATE');
+  } catch (error) { unavailableEventFeature(error, ['event_notification_templates', 'event_ticket_deliveries', 'event_notice_outbox']); }
+  return notices;
+}
+function kickNoticesSafely(notices) {
+  // La transacción ya terminó (también si COMMIT devolvió resultado incierto).
+  // Jamás esperar al transporte ni registrar textos, direcciones o excepciones.
+  if (notices) Promise.resolve().then(() => notices.kickEventNotices())
+    .catch(() => console.error('No se pudo iniciar el procesamiento de avisos de eventos.'));
+}
 function expectedIdentity(req) {
   const identity = { userId: positiveId(req.get('X-Expected-User-Id')), familyId: positiveId(req.get('X-Expected-Family-Id')) };
   if (identity.userId !== Number(req.session.userId) || identity.familyId !== familyId(req)) throw sessionChanged();
@@ -310,6 +394,7 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
   const expectedGuestPriceCents = integer(body.expectedGuestPriceCents, 'El precio de invitado esperado', 0, MAX_QUANTITY);
   const memberQty = adultQty + childQty;
   if (memberQty + guestQty === 0) throw new HttpError(400, 'Indica al menos una entrada.');
+  let queuedNotices = null;
   const result = await transaction(db, async conn => {
     const event = await lockEvent(conn, id, false);
     await lockFamily(conn, family);
@@ -327,10 +412,11 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     if (!event.published) throw new HttpError(404, 'Evento no encontrado.');
     if (Number(event.tickets_enabled) !== 1 || Number(event.price_confirmed) !== 1) throw new HttpError(422, 'La venta o los precios de este evento aún no están confirmados.');
     // Distintas pestañas pueden perder una clave antes de recibir la respuesta.
-    // No crear otro pedido manual pendiente para la misma familia y evento.
-    const [open] = await conn.execute(`SELECT t.id FROM ticket_orders t JOIN event_manual_orders m ON m.order_id = t.id AND m.family_id = t.family_id
-      WHERE t.event_id = ? AND t.family_id = ? AND t.status = 'pending' FOR UPDATE`, [id, family]);
-    if (open.length) throw new HttpError(422, 'Ya existe un pedido manual pendiente para esta familia y evento. Consulta tus pedidos.');
+    // No crear otro pedido pendiente o por revisar, tampoco cambiando de método.
+    const [open] = await conn.execute(`SELECT t.id FROM ticket_orders t
+      WHERE t.event_id = ? AND t.family_id = ? AND (t.status = 'needs_review' OR
+        (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP()))) FOR UPDATE`, [id, family]);
+    if (open.length) throw new HttpError(422, 'Ya existe un pedido pendiente o en revisión para esta familia y evento. Consulta tus pedidos.');
     const memberPriceCents = integer(Number(event.member_price_cents), 'El precio familiar', 0, MAX_QUANTITY);
     const guestPriceCents = integer(Number(event.guest_price_cents), 'El precio de invitado', 0, MAX_QUANTITY);
     if (memberPriceCents !== expectedMemberPriceCents || guestPriceCents !== expectedGuestPriceCents) throw new HttpError(422, 'Los precios han cambiado. Actualiza el evento y revisa el importe.');
@@ -338,13 +424,15 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > MAX_QUANTITY) throw new HttpError(422, 'El importe no permite un pedido por transferencia; consulta con administración.');
     const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
     const [booked] = await conn.execute(`SELECT COALESCE(SUM(member_qty), 0) AS n FROM ticket_orders
-      WHERE event_id = ? AND family_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
+      WHERE event_id = ? AND family_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
     if (Number(booked[0].n) + memberQty > Number(limits[0].n)) throw new HttpError(422, 'Superas el límite familiar incluyendo pedidos pendientes y pagados.');
     if (event.capacity != null) {
       const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
+        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
       if (Number(occupied[0].n) + memberQty + guestQty > Number(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas para este pedido.');
     }
+    await prepareManualOrderDetails(conn);
+    const notices = await prepareEventNotices(conn);
     await requireEventUpcoming(conn, id);
     const [insert] = await conn.execute(`INSERT INTO ticket_orders (event_id, family_id, member_qty, guest_qty, amount_cents, status, expires_at)
       VALUES (?, ?, ?, ?, ?, 'pending', NULL)`, [id, family, memberQty, guestQty, amountCents]);
@@ -352,8 +440,19 @@ router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, 
     await conn.execute(`INSERT INTO event_manual_orders
       (order_id, family_id, request_key, adult_qty, child_qty, member_price_cents, guest_price_cents, amount_cents)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [orderId, family, requestKey, adultQty, childQty, memberPriceCents, guestPriceCents, amountCents]);
+    try {
+      await conn.execute('INSERT INTO event_ticket_order_details (order_id, adult_qty, child_qty, guest_qty) VALUES (?, ?, ?, ?)',
+        [orderId, adultQty, childQty, guestQty]);
+      const [saved] = await conn.execute('SELECT adult_qty, child_qty, guest_qty FROM event_ticket_order_details WHERE order_id = ? FOR UPDATE', [orderId]);
+      if (saved.length !== 1 || Number(saved[0].adult_qty) !== adultQty || Number(saved[0].child_qty) !== childQty || Number(saved[0].guest_qty) !== guestQty) {
+        throw new Error('No se pudo verificar el desglose del pedido.');
+      }
+    } catch (error) { unavailableEventFeature(error, ['event_ticket_order_details']); }
+    await conn.execute('INSERT INTO event_ticket_deliveries (order_id, delivered, delivered_at, delivered_by) VALUES (?, 0, NULL, NULL)', [orderId]);
+    await notices.enqueueEventNotice(conn, { eventId: id, orderId, familyId: family, userId: identity.userId, kind: 'pending' });
+    queuedNotices = notices;
     return { order: { id: orderId, eventId: id, status: 'pending', adultQty, childQty, guestQty, memberPriceCents, guestPriceCents, amountCents, requestKey }, replay: false };
-  });
+  }).finally(() => kickNoticesSafely(queuedNotices));
   res.status(result.replay ? 200 : 201).json({ ok: true, identity, ...result });
 }));
 
@@ -375,13 +474,13 @@ router.post('/member/events/:id/checkout', requireStripeConfig, requireUser, rou
     if (!event.price_confirmed) throw new HttpError(409, 'Los precios son provisionales y todavía no han sido confirmados por administración.');
     const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
     const [familyOrders] = await conn.execute(`SELECT COALESCE(SUM(member_qty), 0) AS n FROM ticket_orders
-      WHERE event_id = ? AND family_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
+      WHERE event_id = ? AND family_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
     if (memberQty > 0 && Number(familyOrders[0].n) + memberQty > Number(limits[0].n)) {
       throw new HttpError(409, 'Superas el número de entradas de socio disponibles para tu unidad familiar.');
     }
     if (event.capacity != null) {
       const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
+        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
       if (Number(occupied[0].n) + memberQty + guestQty > Number(event.capacity)) throw new HttpError(409, 'No quedan suficientes plazas.');
     }
     const amount = memberQty * Number(event.member_price_cents) + guestQty * Number(event.guest_price_cents);
@@ -434,14 +533,102 @@ router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
   if (!keys.length) throw new HttpError(400, 'No hay campos del evento para actualizar.');
   await transaction(db, async conn => {
     await lockEvent(conn, id, false);
+    if (fields.starts_at != null) {
+      const [same] = await conn.execute('SELECT (starts_at = ?) AS same_date FROM events WHERE id = ?', [fields.starts_at, id]);
+      if (Number(same[0]?.same_date) !== 1) {
+        const [pendingCards] = await conn.execute("SELECT order_id FROM event_card_attempts WHERE event_id = ? AND state IN ('created','open','needs_review') LIMIT 1 FOR UPDATE", [id]);
+        if (pendingCards.length) throw new HttpError(409, 'No se puede cambiar la fecha mientras haya pagos de tarjeta abiertos o en revisión.');
+      }
+    }
     if (fields.capacity != null) {
       const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
-        WHERE event_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
+        WHERE event_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
       if (Number(occupied[0].n) > fields.capacity) throw new HttpError(409, 'El aforo es inferior a las plazas pagadas o reservadas.');
     }
     await conn.execute(`UPDATE events SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(fields), id]);
   });
   res.json({ ok: true });
+}));
+
+router.get('/admin/events/:id/notification-settings', privateNoStore, requireAdmin, route(async (req, res) => {
+  const id = positiveId(req.params.id);
+  const [events] = await db.execute('SELECT id FROM events WHERE id = ?', [id]);
+  if (events.length !== 1) throw new HttpError(404, 'Evento no encontrado.');
+  let rows;
+  try {
+    [rows] = await db.execute('SELECT pending_text, confirmed_text FROM event_notification_templates WHERE event_id = ?', [id]);
+  } catch (error) { unavailableEventFeature(error, ['event_notification_templates']); }
+  if (rows.length > 1) throw new Error('Configuración de avisos incoherente.');
+  res.json({ ok: true, ...(rows.length ? { pendingText: rows[0].pending_text, confirmedText: rows[0].confirmed_text } : emptyNotificationSettings) });
+}));
+
+router.put('/admin/events/:id/notification-settings', privateNoStore, requireAdmin, route(async (req, res) => {
+  const id = positiveId(req.params.id), adminId = expectedAdmin(req), body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some(k => !['pendingText', 'confirmedText'].includes(k))) {
+    throw new HttpError(400, 'Datos de los mensajes no válidos.');
+  }
+  const pendingText = notificationText(body.pendingText), confirmedText = notificationText(body.confirmedText);
+  try {
+    await transaction(db, async conn => {
+      await lockEvent(conn, id, false);
+      await checkLockedAdmin(conn, req, adminId);
+      await conn.execute(`INSERT INTO event_notification_templates (event_id, pending_text, confirmed_text, updated_at)
+        VALUES (?, ?, ?, UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE
+        pending_text = VALUES(pending_text), confirmed_text = VALUES(confirmed_text), updated_at = VALUES(updated_at)`, [id, pendingText, confirmedText]);
+      // El registro identifica actor y evento, sin duplicar el texto en auditoría.
+      await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'event_notification_settings_updated', 'event', ?, NULL)", [adminId, String(id)]);
+    });
+  } catch (error) { unavailableEventFeature(error, ['event_notification_templates']); }
+  res.json({ ok: true });
+}));
+
+router.post('/admin/events/:eventId/orders/:orderId/delivery/v1', privateNoStore, requireAdmin, route(async (req, res) => {
+  const id = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId), adminId = expectedAdmin(req), body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some(k => k !== 'delivered')) throw new HttpError(400, 'Datos de entrega no válidos.');
+  const delivered = bool(body.delivered, 'delivered');
+  let result;
+  try {
+    result = await transaction(db, async conn => {
+      await lockEvent(conn, id, false);
+      // Esta primera lectura solo descubre qué familia bloquear. La pertenencia
+      // se vuelve a comprobar después, bajo el bloqueo del pedido.
+      const [owners] = await conn.execute('SELECT family_id FROM ticket_orders WHERE id = ? AND event_id = ?', [orderId, id]);
+      if (owners.length !== 1) throw new HttpError(404, 'Pedido no encontrado.');
+      const family = positiveId(owners[0].family_id);
+      const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+      if (families.length !== 1) throw new HttpError(409, 'La familia del pedido requiere revisión.');
+      await checkLockedAdmin(conn, req, adminId);
+      const [orders] = await conn.execute('SELECT id, event_id, family_id, status FROM ticket_orders WHERE id = ? AND event_id = ? FOR UPDATE', [orderId, id]);
+      if (orders.length !== 1 || Number(orders[0].family_id) !== family || Number(orders[0].event_id) !== id) throw new HttpError(404, 'Pedido no encontrado.');
+      if (delivered && orders[0].status !== 'paid') throw new HttpError(409, 'Solo se puede registrar la entrega de un pedido pagado.');
+      const [rows] = await conn.execute('SELECT delivered, delivered_at, delivered_by FROM event_ticket_deliveries WHERE order_id = ? FOR UPDATE', [orderId]);
+      if (rows.length > 1) throw new Error('Registro de entrega incoherente.');
+      const previous = rows[0];
+      if (previous && (![0, 1].includes(Number(previous.delivered)) ||
+          (Number(previous.delivered) === 1 ? previous.delivered_at == null || previous.delivered_by == null : previous.delivered_at != null || previous.delivered_by != null))) {
+        throw new HttpError(409, 'El registro de entrega requiere revisión.');
+      }
+      const wasDelivered = previous ? Number(previous.delivered) === 1 : false;
+      if (wasDelivered === delivered) return { delivered, deliveredAt: delivered ? previous.delivered_at : null, replay: true };
+      await conn.execute(`INSERT INTO event_ticket_deliveries (order_id, delivered, delivered_at, delivered_by)
+        VALUES (?, ?, ${delivered ? 'UTC_TIMESTAMP()' : 'NULL'}, ?) ON DUPLICATE KEY UPDATE
+        delivered = VALUES(delivered), delivered_at = VALUES(delivered_at), delivered_by = VALUES(delivered_by)`, [orderId, delivered ? 1 : 0, delivered ? adminId : null]);
+      await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'ticket_delivery_changed', 'ticket_order', ?, ?)",
+        [adminId, String(orderId), JSON.stringify({ eventId: id, delivered })]);
+      const [saved] = await conn.execute('SELECT delivered, delivered_at, delivered_by FROM event_ticket_deliveries WHERE order_id = ? FOR UPDATE', [orderId]);
+      if (saved.length !== 1 || Number(saved[0].delivered) !== Number(delivered) ||
+          (delivered ? saved[0].delivered_at == null || Number(saved[0].delivered_by) !== adminId : saved[0].delivered_at != null || saved[0].delivered_by != null)) {
+        throw new Error('No se pudo verificar el registro de entrega.');
+      }
+      return { delivered, deliveredAt: delivered ? saved[0].delivered_at : null, replay: false };
+    });
+  } catch (error) {
+    if (error?.code === 'ER_LOCK_DEADLOCK') throw new HttpError(409, 'La operación entró en conflicto; comprueba el estado de entrega antes de repetir.');
+    unavailableEventFeature(error, ['event_ticket_deliveries']);
+  }
+  res.json({ ok: true, orderId, ...result });
 }));
 
 // Solo administración, tras verificar realmente la transferencia. El importe
@@ -453,6 +640,7 @@ router.post('/admin/events/:id/orders/:orderId/verify-manual/v1', privateNoStore
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['amountCents', 'reference'].includes(k))) throw new HttpError(400, 'Datos de verificación no válidos.');
   const amountCents = integer(body.amountCents, 'El importe', 1, MAX_QUANTITY);
   const reference = text(body.reference, 'La referencia', 255, true);
+  let queuedNotices = null;
   const replay = await transaction(db, async conn => {
     await lockEvent(conn, id, false);
     const [owners] = await conn.execute('SELECT family_id FROM ticket_orders WHERE id = ? AND event_id = ?', [orderId, id]);
@@ -468,6 +656,7 @@ router.post('/admin/events/:id/orders/:orderId/verify-manual/v1', privateNoStore
       WHERE t.id = ? AND t.event_id = ? FOR UPDATE`, [orderId, id]);
     const order = rows[0];
     if (rows.length !== 1 || Number(order.family_id) !== family) throw new HttpError(404, 'Pedido manual no encontrado.');
+    await requireNoCardAttempt(conn, orderId);
     const calculated = (Number(order.adult_qty) + Number(order.child_qty)) * Number(order.member_price_cents) + Number(order.guest_qty) * Number(order.guest_price_cents);
     if (order.stripe_session_id != null || order.expires_at != null || Number(order.member_qty) !== Number(order.adult_qty) + Number(order.child_qty) ||
         Number(order.amount_cents) !== Number(order.snapshot_amount) || calculated !== amountCents || Number(order.amount_cents) !== amountCents) {
@@ -480,12 +669,15 @@ router.post('/admin/events/:id/orders/:orderId/verify-manual/v1', privateNoStore
       throw new HttpError(409, 'El pedido ya fue procesado; revisa sus pagos.');
     }
     if (order.status !== 'pending' || payments.length) throw new HttpError(409, 'El pedido o sus pagos requieren revisión.');
+    const notices = await prepareEventNotices(conn);
     if (!await claimManualBankReference(conn, reference, 'ticket_order', orderId)) throw new HttpError(409, 'Referencia bancaria no válida o ya imputada; requiere revisión especial, también si una transferencia cubre varios cargos.');
     await conn.execute("INSERT INTO payments (family_id, ticket_order_id, amount_cents, provider, status, reference, paid_at) VALUES (?, ?, ?, 'manual', 'paid', ?, NOW())", [family, orderId, amountCents, reference]);
     await conn.execute("UPDATE ticket_orders SET status = 'paid' WHERE id = ? AND status = 'pending'", [orderId]);
     await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'ticket_manual_verified', 'ticket_order', ?, ?)", [adminId, String(orderId), JSON.stringify({ reference, amountCents })]);
+    await notices.enqueueEventNotice(conn, { eventId: id, orderId, familyId: family, userId: null, kind: 'confirmed' });
+    queuedNotices = notices;
     return false;
-  }).catch(error => {
+  }).finally(() => kickNoticesSafely(queuedNotices)).catch(error => {
     // transaction solo propaga el deadlock si confirmó el rollback. Otra
     // operación concurrente puede haber prosperado: no afirmar ausencia de pago.
     if (error?.code === 'ER_LOCK_DEADLOCK') throw new HttpError(409, 'La operación entró en conflicto; comprueba los pagos antes de repetir o solicita revisión.');
@@ -516,6 +708,7 @@ router.post('/admin/events/:id/orders/:orderId/cancel-manual/v1', privateNoStore
       WHERE t.id = ? AND t.event_id = ? FOR UPDATE`, [orderId, id]);
     const order = rows[0];
     if (rows.length !== 1 || Number(order.family_id) !== family) throw new HttpError(404, 'Pedido manual no encontrado.');
+    await requireNoCardAttempt(conn, orderId);
     if (order.expires_at != null || order.stripe_session_id != null) throw new HttpError(409, 'El pedido requiere revisión manual.');
     const [payments] = await conn.execute('SELECT id FROM payments WHERE ticket_order_id = ? FOR UPDATE', [orderId]);
     if (payments.length) throw new HttpError(409, 'El pedido tiene pagos registrados y requiere revisión.');
@@ -534,7 +727,7 @@ router.post('/admin/events/:id/orders/:orderId/cancel-manual/v1', privateNoStore
   res.json({ ok: true, orderId, status: 'cancelled', replay, warning: 'Un pago tardío o de un pedido cancelado requiere revisión y posible reembolso; no garantiza plaza.' });
 }));
 
-router.get('/admin/events/:id/attendees', requireAdmin, route(async (req, res) => {
+router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(async (req, res) => {
   const id = positiveId(req.params.id);
   const [events] = await db.execute('SELECT id FROM events WHERE id = ?', [id]);
   if (!events[0]) throw new HttpError(404, 'Evento no encontrado.');
@@ -566,7 +759,76 @@ router.get('/admin/events/:id/attendees', requireAdmin, route(async (req, res) =
       (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
       FROM ticket_orders t JOIN families f ON f.id = t.family_id WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
   }
-  res.json({ ok: true, rsvps, orders });
+  // Consultas independientes permiten conservar cada dato disponible si solo
+  // falta una de las tablas nuevas. No se reconstruyen desgloses históricos.
+  let detailRows, attemptRows, cardAttemptTrackingAvailable = true;
+  try {
+    [detailRows] = await db.execute(`SELECT d.order_id, d.adult_qty, d.child_qty, d.guest_qty
+      FROM event_ticket_order_details d JOIN ticket_orders t ON t.id = d.order_id WHERE t.event_id = ?`, [id]);
+  } catch (error) {
+    if (!missingEventFeatureTable(error, 'event_ticket_order_details')) throw error;
+    detailRows = [];
+  }
+  try {
+    [attemptRows] = await db.execute(`SELECT a.order_id, a.event_id, a.family_id, a.state, a.review_reason,
+      a.adult_qty, a.child_qty, a.guest_qty
+      FROM event_card_attempts a JOIN ticket_orders t ON t.id = a.order_id WHERE t.event_id = ?`, [id]);
+  } catch (error) {
+    if (!missingEventFeatureTable(error, 'event_card_attempts')) throw error;
+    attemptRows = []; cardAttemptTrackingAvailable = false;
+  }
+  const uniqueByOrder = rows => {
+    const result = new Map();
+    for (const row of rows) {
+      const key = String(row.order_id);
+      if (result.has(key)) throw new Error('Registros de pedido incoherentes.');
+      result.set(key, row);
+    }
+    return result;
+  };
+  const details = uniqueByOrder(detailRows), attempts = uniqueByOrder(attemptRows);
+  let deliveryRows, deliveryTrackingAvailable = true;
+  try {
+    [deliveryRows] = await db.execute(`SELECT d.order_id, d.delivered, d.delivered_at, d.delivered_by
+      FROM event_ticket_deliveries d JOIN ticket_orders t ON t.id = d.order_id WHERE t.event_id = ?`, [id]);
+  } catch (error) {
+    if (!missingEventFeatureTable(error, 'event_ticket_deliveries')) throw error;
+    // Instalaciones históricas pueden seguir consultando asistentes. Una tabla
+    // inexistente no permite certificar entregas: se expone la indisponibilidad.
+    deliveryRows = []; deliveryTrackingAvailable = false;
+  }
+  const deliveries = new Map();
+  for (const row of deliveryRows) {
+    const key = String(row.order_id), flag = Number(row.delivered);
+    if (deliveries.has(key) || ![0, 1].includes(flag) ||
+        (flag === 1 ? row.delivered_at == null || row.delivered_by == null : row.delivered_at != null || row.delivered_by != null)) {
+      throw new Error('Registro de entrega incoherente.');
+    }
+    deliveries.set(key, row);
+  }
+  orders = orders.map(order => {
+    const delivery = deliveries.get(String(order.id));
+    const ticketsDelivered = delivery == null ? null : Number(delivery.delivered) === 1;
+    const detail = details.get(String(order.id)), attempt = attempts.get(String(order.id));
+    const methodMismatch = Boolean(attempt && (String(attempt.event_id) !== String(order.event_id) || String(attempt.family_id) !== String(order.family_id) || order.orderMethod === 'manual'));
+    const quantitiesMatch = row => Number(row.adult_qty) + Number(row.child_qty) === Number(order.member_qty) && Number(row.guest_qty) === Number(order.guest_qty);
+    const detailMismatch = Boolean(attempt && (!quantitiesMatch(attempt) || (detail && (!quantitiesMatch(detail) ||
+      ['adult_qty', 'child_qty', 'guest_qty'].some(key => Number(attempt[key]) !== Number(detail[key]))))));
+    // El intento guarda cantidades explícitas; no se extrapolan a pedidos
+    // anteriores sin intento ni se mezclan registros de identidad incoherente.
+    const known = detail || (attempt && !methodMismatch ? attempt : null);
+    return { ...order,
+      // El desglose manual previo sigue disponible si no hay fila compartida.
+      adultQty: known ? known.adult_qty : !attempt ? order.adultQty ?? null : null,
+      childQty: known ? known.child_qty : !attempt ? order.childQty ?? null : null,
+      guestQty: known ? known.guest_qty : order.guest_qty,
+      // Un intento de tarjeta prevalece incluso si hay datos manuales contradictorios.
+      orderMethod: attempt ? 'card' : order.orderMethod === 'manual' ? 'manual' : order.stripe_session_id != null ? 'card' : null,
+      cardAttemptState: attempt?.state ?? null, cardAttemptReason: attempt?.review_reason ?? null,
+      cardAttemptMismatch: methodMismatch || detailMismatch,
+      ticketsDelivered, deliveredAt: ticketsDelivered ? delivery.delivered_at : null };
+  });
+  res.json({ ok: true, rsvps, orders, deliveryTrackingAvailable, cardAttemptTrackingAvailable });
 }));
 
 export default router;

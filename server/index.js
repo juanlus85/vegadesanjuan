@@ -6,12 +6,17 @@ import db from './lib/db.js';
 import { installTransferProofBodyPolicy } from './lib/body-policy.js';
 import { createSessionMiddleware, checkOrigin, requireUser, requireAdmin } from './lib/auth.js';
 import { startAnnualScheduler } from './lib/annual.js';
+import { startEventNoticeWorker } from './lib/event-notices.js';
 import coreRouter from './routes/core.js';
 import eventsRouter from './routes/events.js';
 import stripeRouter, { webhookHandler } from './routes/stripe.js';
 import transferProofRouter, { validateProofStorage } from './routes/transfer-proofs.js';
 import { createManualStripeIntentRouter } from './routes/manual-stripe-intents.js';
 import { createAdminManualStripeRouter } from './routes/admin-manual-stripe.js';
+import { createAdminFamilyImportRouter } from './routes/admin-family-import.js';
+import adminEventNoticesRouter from './routes/admin-event-notices.js';
+import adminEventCardIncidentsRouter from './routes/admin-event-card-incidents.js';
+import eventCardRouter, { eventCardWebhookHandler } from './routes/event-card-checkout.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -30,6 +35,7 @@ app.use((req, res, next) => {
 
 // Stripe signatures require the original request body, before JSON parsing and sessions.
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb' }), webhookHandler);
+app.post('/api/event-card/webhook', express.raw({ type: 'application/json', limit: '1mb' }), eventCardWebhookHandler);
 // Reject non-binary proof uploads before any global body parser reads them.
 installTransferProofBodyPolicy(app);
 app.use(express.json({ limit: '128kb' }));
@@ -154,6 +160,7 @@ async function manualSchemaGate(req, res, next) {
 app.use('/api/member/stripe-manual', requireUser, manualSchemaGate);
 app.use('/api/admin/stripe-manual', requireAdmin, manualSchemaGate);
 app.use('/api', createManualStripeIntentRouter({ enabled: manualStripeEnabled }), createAdminManualStripeRouter({ enabled: manualStripeEnabled }));
+app.use('/api', createAdminFamilyImportRouter(), adminEventNoticesRouter, adminEventCardIncidentsRouter, eventCardRouter);
 app.use('/api', coreRouter, eventsRouter, stripeRouter, transferProofRouter);
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'Ruta no encontrada.' }));
 app.use((error, _req, res, _next) => {
@@ -211,4 +218,7 @@ app.get('*', async (req, res) => {
 const port = Number(process.env.PORT || 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Puerto no válido.');
 startAnnualScheduler();
-app.listen(port, '0.0.0.0', () => console.log(`Aplicación lista en el puerto ${port}.`));
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Aplicación lista en el puerto ${port}.`);
+  startEventNoticeWorker();
+});

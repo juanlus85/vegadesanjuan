@@ -489,7 +489,7 @@ router.get('/member/events/v2', privateNoStore, requireUser, wrap(async (req, re
       SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
         (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
         COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
-          AND (t.status = 'paid' OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
+          AND (t.status IN ('paid', 'needs_review') OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
       FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
       WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [familyId, familyId, familyId]);
     return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
@@ -607,7 +607,7 @@ router.delete(['/member/members/:id', '/member/members/:id/v2'], requireUser, wr
     const remaining = Number(counts[0].n) - 1;
     if (remaining < 1) throw new HttpError(409, 'La familia debe conservar al menos una persona.');
     // The event service takes the family row lock too. Do not invalidate paid/reserved allocations.
-    const [booked] = await conn.execute("SELECT event_id, SUM(member_qty) AS n FROM ticket_orders WHERE family_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()))) GROUP BY event_id", [familyId]);
+    const [booked] = await conn.execute("SELECT event_id, SUM(member_qty) AS n FROM ticket_orders WHERE family_id = ? AND (status IN ('paid', 'needs_review') OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP()))) GROUP BY event_id", [familyId]);
     if (booked.some(row => Number(row.n) > remaining)) throw new HttpError(409, 'No se puede eliminar: la familia tiene más entradas o reservas activas que personas restantes.');
     await conn.execute('DELETE FROM family_members WHERE id = ? AND family_id = ?', [memberId, familyId]);
     await audit(conn, req.session.userId, 'member_remove', 'family_member', memberId, { familyId });

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -72,7 +73,7 @@ test('MySQL simulado: rechaza CHECK desactivado, ausente o de significado incorr
   }
 });
 
-// El servidor de la prueba es recién creado, solo escucha en loopback, no lee
+// El servidor de la prueba es recién creado, usa un socket privado, no lee
 // DATABASE_URL y se destruye al terminar. Nunca se conecta a un servidor existente.
 const available = spawnSync('sh', ['-c', 'command -v mariadbd && command -v mariadb-install-db'], { stdio: 'ignore' }).status === 0;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -84,7 +85,7 @@ const portOf = () => new Promise((resolve, reject) => {
 
 test('MariaDB sintético aislado: migración dos veces y rechazos antes del DDL', { skip: !available && 'MariaDB no está instalado', timeout: 150000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'migrate-preflight-'));
-  const port = await portOf();
+  const socket = join(dir, 'mysql.sock');
   let proc, sql, app;
   t.after(async () => {
     if (app && app.exitCode === null) {
@@ -102,17 +103,21 @@ test('MariaDB sintético aislado: migración dos veces y rechazos antes del DDL'
   });
   const init = spawnSync('mariadb-install-db', ['--no-defaults', `--datadir=${dir}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { encoding: 'utf8', timeout: 40000 });
   assert.equal(init.status, 0, init.stderr || init.stdout);
-  proc = spawn('mariadbd', ['--no-defaults', `--datadir=${dir}`, `--socket=${dir}/mysql.sock`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, `--port=${port}`, '--bind-address=127.0.0.1', '--skip-grant-tables', '--skip-log-bin'], { stdio: 'ignore' });
+  proc = spawn('mariadbd', ['--no-defaults', `--datadir=${dir}`, `--socket=${socket}`, `--pid-file=${dir}/mysql.pid`, `--log-error=${dir}/mysql.log`, '--skip-networking', '--skip-log-bin'], { stdio: 'ignore' });
   let last;
   for (let i = 0; i < 150; i++) {
-    if (proc.exitCode !== null) break;
-    try { sql = await mysql.createConnection({ host: '127.0.0.1', port, user: 'root', multipleStatements: true }); break; }
+    if (proc.exitCode !== null || proc.signalCode !== null) break;
+    try { sql = await mysql.createConnection({ socketPath: socket, user: 'root', multipleStatements: true }); break; }
     catch (error) { last = error; await sleep(100); }
   }
   assert.ok(sql, `No arrancó MariaDB temporal: ${last?.message}`);
+  const [[identity]] = await sql.query('SELECT @@datadir AS datadir, @@socket AS socket');
+  assert.equal(identity.datadir.replace(/\/$/, ''), dir);
+  assert.equal(identity.socket, socket);
+  const databaseUrl = database => `mysql://root@localhost/${database}?socketPath=${encodeURIComponent(socket)}`;
   const migrate = database => spawnSync(process.execPath, ['scripts/migrate.js'], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, DATABASE_URL: `mysql://root@127.0.0.1:${port}/${database}` },
+    env: { ...process.env, DATABASE_URL: databaseUrl(database) },
     encoding: 'utf8', timeout: 30000,
   });
   await sql.query('CREATE DATABASE synthetic_migration');
@@ -129,13 +134,20 @@ test('MariaDB sintético aislado: migración dos veces y rechazos antes del DDL'
     HAVING COUNT(*)=1 AND MIN(NON_UNIQUE)=0 AND MIN(COLUMN_NAME)='stripe_subscription_id' AND MAX(SUB_PART) IS NULL`);
   assert.deepEqual(freshIndex.map(row => row.INDEX_NAME), ['uq_family_stripe_subscription']);
 
-  // Reproducir lo publicado, no los SQL modificados del árbol de trabajo. La
+  // Partir de los SQL publicados, no de cambios del árbol de trabajo. La
   // instancia y todos los datos son efímeros; jamás usar DATABASE_URL externo.
   await sql.query('CREATE DATABASE synthetic_published; USE synthetic_published');
   for (const file of ['schema.sql', 'history.sql', 'subscriptions.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql']) {
     const original = spawnSync('git', ['show', `HEAD:database/${file}`], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
     assert.equal(original.status, 0, original.stderr);
     await sql.query(original.stdout);
+  }
+  // HEAD ya define estas columnas como binarias. Construir explícitamente el
+  // esquema histórico unicode_ci para seguir probando su conversión real.
+  for (const [table, column] of [['families', 'stripe_subscription_id'], ['payments', 'stripe_payment_intent_id'], ['subscription_attempts', 'stripe_subscription_id']]) {
+    const [[published]] = await sql.execute('SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?', [table, column]);
+    assert.equal(published?.COLLATION_NAME, 'utf8mb4_bin', `${table}.${column} publicado`);
+    await sql.query(`ALTER TABLE \`${table}\` MODIFY \`${column}\` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL`);
   }
   const passwordHash = await bcrypt.hash('clave-sintetica-123', 4);
   await sql.query(`INSERT INTO families (id,address,stripe_subscription_id) VALUES
@@ -204,7 +216,7 @@ test('MariaDB sintético aislado: migración dos veces y rechazos antes del DDL'
   let appOutput = '';
   app = spawn(process.execPath, ['server/index.js'], { cwd: new URL('..', import.meta.url), env: {
     PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test', PORT: String(appPort),
-    DATABASE_URL: `mysql://root@127.0.0.1:${port}/synthetic_published`, APP_ORIGIN: `http://127.0.0.1:${appPort}`,
+    DATABASE_URL: databaseUrl('synthetic_published'), APP_ORIGIN: `http://127.0.0.1:${appPort}`,
     SESSION_SECRET: 'secreto-puramente-sintetico-con-32-bytes', UPLOADS_DIR: uploads, PROOF_STORAGE: 'filesystem',
   }, stdio: ['ignore', 'pipe', 'pipe'] });
   app.stdout.on('data', chunk => { appOutput += chunk; });
@@ -529,3 +541,183 @@ test('MariaDB sintético aislado: migración dos veces y rechazos antes del DDL'
   assert.notEqual(missingFK.status, 0);
   assert.match(missingFK.stderr, /clave foránea segura.*charges/);
 });
+
+// Prueba aislada de los dos bloques añadidos al migrador. La instrumentación
+// prohíbe DDL en los rechazos: comparar solo las tablas no detectaría un CREATE
+// IF NOT EXISTS inocuo que ya se hubiera enviado al servidor.
+test('CSV y checkout: preflight sin DDL, recuperación parcial y postflight estricto',
+  { skip: !available && 'MariaDB no está instalado', timeout: 150000 }, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'migrate-new-blocks-'));
+    const socket = join(dir, 'mysql.sock');
+    const env = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: dir, TMPDIR: dir, LANG: 'C', TZ: 'UTC', NODE_ENV: 'test' };
+    let server, sql;
+    t.after(async () => {
+      if (sql) await sql.end().catch(() => {});
+      if (server && server.exitCode === null && server.signalCode === null) {
+        server.kill('SIGTERM');
+        await Promise.race([new Promise(resolve => server.once('exit', resolve)), sleep(5000)]);
+        if (server.exitCode === null && server.signalCode === null) {
+          server.kill('SIGKILL');
+          await new Promise(resolve => server.once('exit', resolve));
+        }
+      }
+      await rm(dir, { recursive: true, force: true });
+    });
+    const init = spawnSync('mariadb-install-db', ['--no-defaults', `--datadir=${dir}`,
+      '--auth-root-authentication-method=normal', '--skip-test-db'], { env, encoding: 'utf8', timeout: 40000 });
+    assert.equal(init.status, 0, init.stderr || init.stdout);
+    server = spawn('mariadbd', ['--no-defaults', `--datadir=${dir}`, `--socket=${socket}`,
+      `--pid-file=${join(dir, 'mysql.pid')}`, `--log-error=${join(dir, 'mysql.log')}`,
+      '--skip-networking', '--skip-log-bin', '--innodb-buffer-pool-size=32M'], { env, stdio: 'ignore' });
+    let last;
+    for (let i = 0; i < 200; i++) {
+      if (server.exitCode !== null || server.signalCode !== null) break;
+      try { sql = await mysql.createConnection({ socketPath: socket, user: 'root', dateStrings: true }); break; }
+      catch (error) { last = error; await sleep(50); }
+    }
+    assert.ok(sql, `No arrancó MariaDB privada: ${last?.message}`);
+    const [[identity]] = await sql.query('SELECT @@datadir AS datadir, @@socket AS socket');
+    assert.equal(identity.datadir.replace(/\/$/, ''), dir);
+    assert.equal(identity.socket, socket);
+    const migrate = (database, preload) => spawnSync(process.execPath,
+      [...(preload ? ['--require', preload] : []), 'scripts/migrate.js'], {
+        cwd: new URL('..', import.meta.url), encoding: 'utf8', timeout: 30000,
+        env: { ...env, DATABASE_URL: `mysql://root@localhost/${database}?socketPath=${encodeURIComponent(socket)}` },
+      });
+    const mysqlPath = createRequire(import.meta.url).resolve('mysql2/promise');
+    const preload = async (name, code) => {
+      const file = join(dir, `${name}.cjs`);
+      await writeFile(file, `
+const mysql = require(${JSON.stringify(mysqlPath)});
+const createPool = mysql.createPool;
+mysql.createPool = function (...args) {
+  const pool = createPool.apply(this, args);
+  const getConnection = pool.getConnection.bind(pool);
+  pool.getConnection = async function (...args) {
+    const connection = await getConnection(...args);
+    const query = connection.query.bind(connection);
+    const execute = connection.execute.bind(connection);
+    ${code}
+    return connection;
+  };
+  return pool;
+};
+`);
+      return file;
+    };
+    const prohibitDdl = await preload('prohibit-ddl', `
+for (const [method, original] of [['query', query], ['execute', execute]]) {
+  connection[method] = async function (sql, ...args) {
+    if (typeof sql === 'string' && /^\\s*(?:CREATE|ALTER|DROP|TRUNCATE|RENAME)\\b/i.test(sql))
+      throw new Error('DDL_PROHIBIDO_EN_PREFLIGHT');
+    return original(sql, ...args);
+  };
+}`);
+    const snapshot = async () => {
+      const [names] = await sql.query('SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME');
+      const ddl = {};
+      for (const { name } of names) {
+        const [rows] = await sql.query(`SHOW CREATE TABLE \`${name}\``);
+        ddl[name] = rows[0]['Create Table'];
+      }
+      const rows = {};
+      for (const name of ['family_csv_import_guard', 'family_csv_import_batches', 'event_card_pi_locks', 'families', 'users', 'events', 'app_migrations']) {
+        rows[name] = (await sql.query(`SELECT * FROM \`${name}\``))[0];
+      }
+      return { ddl, rows };
+    };
+    const rejectsBeforeDdl = async pattern => {
+      const before = await snapshot();
+      const result = migrate('new_blocks_partial', prohibitDdl);
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, pattern);
+      assert.doesNotMatch(result.stderr, /DDL_PROHIBIDO_EN_PREFLIGHT|DDL confirma implícitamente|DDL ya ejecutado/);
+      assert.deepEqual(await snapshot(), before, 'no debe cambiar ni definiciones ni filas');
+    };
+
+    await sql.query('CREATE DATABASE new_blocks_partial');
+    await sql.query('USE new_blocks_partial');
+    const { assertEventCardOwnSchema } = await import('../server/lib/event-card-schema.js');
+    const { inspectFamilyCsvImportSchema } = await import('../server/lib/family-csv-import.js');
+    assert.equal((await assertEventCardOwnSchema(sql, { allowMissing: true })).missing.length, 4);
+    assert.deepEqual(await inspectFamilyCsvImportSchema(sql, { requireAll: false }), { present: [] });
+    await assert.rejects(assertEventCardOwnSchema(sql), /tabla ausente/);
+    await assert.rejects(inspectFamilyCsvImportSchema(sql, { requireAll: true }), /faltan tablas/);
+    const first = migrate('new_blocks_partial');
+    assert.equal(first.status, 0, first.stderr || first.stdout);
+    assert.deepEqual((await sql.query('SELECT id FROM family_csv_import_guard'))[0], [{ id: 1 }]);
+    await sql.query("INSERT INTO families (id,address) VALUES (71,'Familia sintética')");
+    await sql.query("INSERT INTO users (id,family_id,name,email,password_hash,role) VALUES (71,71,'Admin sintético','admin71@example.invalid','x','admin')");
+    await sql.query("INSERT INTO family_csv_import_batches (request_id,admin_id,payload_hash) VALUES ('00000000-0000-4000-8000-000000000071',71,REPEAT('a',64))");
+    await sql.query("INSERT INTO event_card_pi_locks (payment_intent_id) VALUES ('pi_SINTETICO')");
+    await sql.query('DROP TABLE family_csv_import_items');
+    await sql.query('DROP TABLE event_card_webhook_events');
+    await sql.query('DELETE FROM family_csv_import_guard');
+    assert.deepEqual((await assertEventCardOwnSchema(sql, { allowMissing: true })).missing, ['event_card_webhook_events']);
+    assert.deepEqual((await inspectFamilyCsvImportSchema(sql, { requireAll: false })).present,
+      ['family_csv_import_batches', 'family_csv_import_guard']);
+    await assert.rejects(assertEventCardOwnSchema(sql), /tabla ausente/);
+    await assert.rejects(inspectFamilyCsvImportSchema(sql, { requireAll: true }), /faltan tablas/);
+
+    // Aun con tablas faltantes, validar todas las ya existentes antes del DDL.
+    await sql.query('ALTER TABLE event_card_pi_locks MODIFY payment_intent_id VARCHAR(254) CHARACTER SET ascii COLLATE ascii_bin NOT NULL');
+    await rejectsBeforeDdl(/Esquema de entradas incompatible: event_card_pi_locks/);
+    await sql.query('ALTER TABLE event_card_pi_locks MODIFY payment_intent_id VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL');
+    await sql.query('ALTER TABLE family_csv_import_batches ADD COLUMN unexpected INT NULL');
+    await rejectsBeforeDdl(/Esquema de importación CSV incompatible: family_csv_import_batches/);
+    await sql.query('ALTER TABLE family_csv_import_batches DROP COLUMN unexpected');
+    await sql.query('INSERT INTO family_csv_import_guard (id) VALUES (2)');
+    await rejectsBeforeDdl(/Esquema de importación CSV incompatible: control/);
+    await sql.query('INSERT INTO family_csv_import_guard (id) VALUES (1)');
+    await rejectsBeforeDdl(/Esquema de importación CSV incompatible: control/);
+    await sql.query('DELETE FROM family_csv_import_guard');
+
+    const fixed = migrate('new_blocks_partial');
+    assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout);
+    assert.deepEqual((await sql.query('SELECT id FROM family_csv_import_guard'))[0], [{ id: 1 }]);
+    assert.deepEqual(await assertEventCardOwnSchema(sql), { missing: [] });
+    assert.equal((await inspectFamilyCsvImportSchema(sql, { requireAll: true })).present.length, 3);
+    const recovered = await snapshot();
+    assert.deepEqual(recovered.rows.event_card_pi_locks, [{ payment_intent_id: 'pi_SINTETICO' }]);
+    assert.equal(recovered.rows.family_csv_import_batches.length, 1);
+    const repeat = migrate('new_blocks_partial');
+    assert.equal(repeat.status, 0, repeat.stderr || repeat.stdout);
+    assert.deepEqual(await snapshot(), recovered, 'repetir conserva tablas y datos');
+
+    // Simular una alteración de solo lectura de metadatos o la pérdida de la
+    // fila guard después de los CREATE: ambos postflights deben detener el seed.
+    const invalidCardPostflight = await preload('postflight-card', `
+let created = false;
+connection.query = async function (sql, ...args) {
+  const result = await query(sql, ...args);
+  if (typeof sql === 'string' && /^CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+event_card_webhook_events\\b/i.test(sql)) created = true;
+  return result;
+};
+connection.execute = async function (sql, ...args) {
+  const result = await execute(sql, ...args);
+  if (created && typeof sql === 'string' && sql.includes('information_schema.COLUMNS') && args[0]?.[0] === 'event_card_pi_locks')
+    result[0][0].COLUMN_TYPE = 'varchar(254)';
+  return result;
+};`);
+    const invalidGuardPostflight = await preload('postflight-guard', `
+connection.query = async function (sql, ...args) {
+  const result = await query(sql, ...args);
+  if (typeof sql === 'string' && /^INSERT\\s+INTO\\s+family_csv_import_guard\\b/i.test(sql))
+    await query('DELETE FROM family_csv_import_guard');
+  return result;
+};`);
+    for (const [name, hook, pattern] of [
+      ['new_blocks_bad_card_post', invalidCardPostflight, /Esquema de entradas incompatible: event_card_pi_locks/],
+      ['new_blocks_bad_guard_post', invalidGuardPostflight, /Esquema de importación CSV incompatible: control/],
+    ]) {
+      await sql.query(`CREATE DATABASE \`${name}\``);
+      const result = migrate(name, hook);
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, pattern);
+      assert.match(result.stderr, /DDL ya ejecutado/);
+      const [[mark]] = await sql.query(`SELECT COUNT(*) AS n FROM \`${name}\`.app_migrations`);
+      assert.equal(Number(mark.n), 0, 'el seed no debe ejecutarse tras fallar postflight');
+      const [[event]] = await sql.query(`SELECT COUNT(*) AS n FROM \`${name}\`.events`);
+      assert.equal(Number(event.n), 0);
+    }
+  });
