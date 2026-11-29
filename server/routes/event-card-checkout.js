@@ -3,7 +3,7 @@ import db from '../lib/db.js';
 import { requireUser } from '../lib/auth.js';
 import { HttpError, positiveId, route, sendError } from '../lib/stripe.js';
 import * as notices from '../lib/event-notices.js';
-import { assertEventCardSchema, eventCardConfig, eventCardWebhookConfig, eventCardTransaction, validEventCheckoutUrl, isStripeId } from '../lib/event-card-config.js';
+import { assertEventCardSchema, assertEventCardHistorySchema, eventCardConfig, eventCardWebhookConfig, eventCardTransaction, validEventCheckoutUrl, isStripeId } from '../lib/event-card-config.js';
 import { cardCheckoutTimeAllowed, checkIdentity, createReservation, getOrderStatus, identityFrom, lockContext, parseOrder, publicOrder, readAttempt } from '../lib/event-card-store.js';
 import { matchesSession, reconcileEvent } from '../lib/event-card-reconcile.js';
 
@@ -127,7 +127,7 @@ export function createEventCardRouter({pool=db, config=eventCardConfig, authenti
   router.get('/member/events/card-orders/v1/history', privateNoStore, authenticate, route(async (req,res) => {
     const identity=identityFrom(req);
     const orders=await eventCardTransaction(pool, async conn => {
-      await assertEventCardSchema(conn);
+      await assertEventCardHistorySchema(conn);
       // No se adquiere ningún bloqueo de evento después del de familia. Los
       // escritores de tarjeta bloquean la familia antes de cambiar sus pedidos.
       const [families]=await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [identity.familyId]);

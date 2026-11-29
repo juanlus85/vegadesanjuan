@@ -51,6 +51,13 @@ test('historial de tarjeta: lectura familiar privada con base efímera sintétic
   assert.deepEqual(Object.keys(a.body.orders[0]).sort(),['id','eventId','adultQty','childQty','guestQty','memberPriceCents','guestPriceCents','amountCents','state','orderStatus','review','createdAtUtc'].sort());
   assert.doesNotMatch(JSON.stringify(a.body),/secret|aaaaaaaa|bbbbbbbb|cccccccc|creation_uncertain|checkout|stripe/i);
   const same=await get(12); assert.deepEqual(same.body.orders,a.body.orders);
+  // La instalación original conservó estas dos collations. La consulta del
+  // historial puede leerla, pero las operaciones de tarjeta siguen prohibidas.
+  await sql.query('ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL');
+  await sql.query('ALTER TABLE payments MODIFY stripe_session_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL');
+  const {eventCardTransaction,assertEventCardSchema}=await import('../server/lib/event-card-config.js');
+  await assert.rejects(eventCardTransaction(pool,assertEventCardSchema), error=>error.status===503 && /esquema/i.test(error.message));
+  const historical=await get(); assert.equal(historical.status,200); assert.deepEqual(historical.body.orders,a.body.orders);
   const b=await get(22); assert.deepEqual(b.body.orders.map(x=>x.id),[103]); assert.doesNotMatch(JSON.stringify(b.body),/101|102|secret|checkout/i);
   assert.equal((await get('anonymous')).status,401); assert.equal((await get(33)).status,403);
   assert.equal((await get(11,{'X-Expected-Family-Id':'2'})).status,409);
