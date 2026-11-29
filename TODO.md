@@ -2,13 +2,13 @@
 
 Las casillas sin marcar indican trabajo o validación pendiente; una descripción de implementación no implica que sea seguro aceptar pagos reales. El usuario informó que obtuvo y compiló v1.3.0 y que la migración terminó después de corregir una incompatibilidad histórica. El 29/11/2026 la portada y `/api/health` respondieron HTTP 200; no se verificó qué commit de servidor se estaba ejecutando. El esquema real no se ha inspeccionado directamente. No consta activación live de Stripe para entradas. Los Buy Buttons anuales y su revisión manual son independientes del nuevo flujo de eventos.
 
-El código de esta actualización usa la versión v1.3.3; su despliegue en el VPS sigue pendiente. Hay implementaciones de entrega, visualización de justificantes, avisos, importación CSV y Checkout de eventos, pero su validación integral en el destino sigue pendiente. En MariaDB efímera con datos ficticios se ejecutaron con éxito 27 pruebas de CSV y avisos; otras baterías aisladas de reservas y justificantes también pasaron. Esto no certifica el esquema del VPS, el correo real ni la cuenta Stripe de la asociación.
+El código de esta actualización usa la versión v1.3.4; su despliegue en el VPS sigue pendiente. Hay implementaciones de entrega, visualización de justificantes, avisos, importación CSV y Checkout de eventos, pero su validación integral en el destino sigue pendiente. En MariaDB efímera con datos ficticios se ejecutaron con éxito 27 pruebas de CSV y avisos; otras baterías aisladas de reservas y justificantes también pasaron. Esto no certifica el esquema del VPS, el correo real ni la cuenta Stripe de la asociación.
 
 El usuario confirmó copias previas y no desea crear copias adicionales. Esta revisión no ha comprobado la validación de su cobertura, integridad ni restauración; evaluar la recuperación con la persona responsable y aplazar una migración si no se puede establecer un plan adecuado, sin crear otras copias sin autorización.
 
 ## Cambios solicitados después de la migración
 
-- [ ] **Dirección en el alta.** Hacer bloque, piso y letra opcionales e independientes en los formularios público y administrativo, sin inventar valores y manteniendo obligatorias la calle y la urbanización. Subido en v1.3.1; falta aplicarlo en el VPS.
+- [ ] **Dirección en el alta.** Hacer bloque, piso y letra opcionales e independientes en los formularios público y administrativo, sin inventar valores y manteniendo obligatorias la calle y la urbanización. Subido en v1.3.1; la interfaz v1.3.3 fue observada en la web pública, sin comprobar el commit del servidor.
 - [ ] **Editar asistentes.** Permitir la edición desde administración según el alcance que confirme el usuario; distinguir declaraciones de asistencia de reservas de entradas y conservar pagos, aforo e historial. No se ha incorporado todavía la edición administrativa: los cambios simultáneos de socios y administración necesitan prevención de sobrescrituras.
 - [ ] **Activar Stripe para altas, suscripciones y eventos.** Respetar la exención de 2026, los importes y la periodicidad aprobados, y no realizar cobros reales de prueba. Comprobar la cuenta y su configuración y terminar la conciliación; la credencial disponible para esta revisión no permite consultar recursos de Stripe con permisos de clave secreta.
 
@@ -24,6 +24,8 @@ El usuario confirmó copias previas y no desea crear copias adicionales. Esta re
 - [ ] **Pruebas tras el historial de tarjeta.** La batería de interfaz anterior falló en parte al no incorporar el nuevo endpoint de historial. La revisión de esas pruebas no terminó y no se ha repetido la batería completa después de los últimos cambios. El usuario pidió subir el trabajo disponible sin prolongar las pruebas; ello no convierte esos resultados en aprobados ni certifica el despliegue.
 
 ## Nuevas mejoras de reservas solicitadas el 29/11/2026
+
+- [ ] **Historial y reserva.** El usuario comunicó que un fallo del historial oculta todos los métodos. La interfaz v1.3.4 permite una transferencia con aviso y confirmación si el historial no está disponible; se mantiene bloqueada la tarjeta en ese caso. Un ajuste de compatibilidad solo para lectura acepta una collation histórica adicional, pero la causa concreta en el VPS y la configuración de Stripe no están identificadas. No tratar el fallo como lista vacía ni afirmar que el pago con tarjeta está activo. No se han realizado más pruebas por petición del usuario.
 
 - [ ] **Entrega de entradas.** En el panel de administración de inscripciones, permitir marcar un pedido como entradas entregadas y consultar su estado sin confundir la entrega con el pago ni modificarlo.
 - [ ] **Visualización de justificantes.** Además de descargar los justificantes, permitir que un administrador autorizado los visualice en una nueva ventana con controles adecuados de privacidad y seguridad.

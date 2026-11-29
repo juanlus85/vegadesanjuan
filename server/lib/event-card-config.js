@@ -82,7 +82,7 @@ export async function assertEventCardSchema(conn) {
 }
 
 // Solo para el historial de lectura: este no compara ni devuelve los IDs de
-// sesión de las tablas compartidas. Los escritores siguen exigiendo binario.
+// Stripe de las tablas compartidas. Los escritores siguen exigiendo binario.
 export async function assertEventCardHistorySchema(conn) {
   return checkEventCardSchema(conn, true);
 }
@@ -144,8 +144,9 @@ async function checkEventCardSchema(conn, historyOnly) {
       ...['request_key','reference','stripe_session_id','stripe_payment_intent_id'].map(c => ['event_card_attempts', c]),
       ...['event_id','payment_intent_id','reference'].map(c => ['event_card_webhook_events', c]), ['event_card_pi_locks','payment_intent_id']]) {
       const match = columns.filter(c => c.TABLE_NAME === table && c.COLUMN_NAME === column);
-      const historicalSession = historyOnly && column === 'stripe_session_id' && ['ticket_orders','payments'].includes(table);
-      const allowed = historicalSession ? ['ascii_bin','utf8mb4_bin','utf8mb4_unicode_ci'] : ['ascii_bin','utf8mb4_bin'];
+      const historicalSharedId = historyOnly && ((table === 'ticket_orders' && column === 'stripe_session_id') ||
+        (table === 'payments' && ['stripe_session_id','stripe_payment_intent_id'].includes(column)));
+      const allowed = historicalSharedId ? ['ascii_bin','utf8mb4_bin','utf8mb4_unicode_ci'] : ['ascii_bin','utf8mb4_bin'];
       if (match.length !== 1 || !allowed.includes(match[0].COLLATION_NAME)) throw new Error();
     }
   } catch {

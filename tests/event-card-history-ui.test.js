@@ -35,7 +35,7 @@ function setup({component='ManualOrders',handler,rows=[paid],props={}}={}){
   const sandbox={module:compiled,exports:compiled.exports,Error,URL,URLSearchParams,console,localStorage:local,sessionStorage:session,fetch:mockedFetch,crypto:{randomUUID:()=> 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'},window:{addEventListener(){},removeEventListener(){},location:{assign:url=>navigations.push(url)}},require(id){if(id==='react')return react;if(id==='react-router-dom')return {useLocation:()=>({pathname:'/socios/eventos',search:'',hash:'',key:'same'}),Link:()=>null};if(id==='./ManualAnnualStripe'||id.endsWith('.css'))return {};return require(id);}};
   vm.runInNewContext(code,sandbox,{filename});
   const defaults=component==='ManualOrders'?{eventId:42,title:'Evento',identity,memberLimit:3,memberBooked:0,memberPrice:250,guestPrice:400,canOrder:true,onSessionError:(...v)=>sessionErrors.push(v),onOrdersChanged(){}}:{identity,events:[],revision:0,onSessionError:(...v)=>sessionErrors.push(v)};
-  return {calls,navigations,sessionErrors,local,compiled:compiled.exports,setRows:r=>{currentRows=r;},render(){si=ri=ei=0;pending=[];return compiled.exports[component]({...defaults,...props});},commit(){for(const {i,fn,deps} of pending){effects[i]?.cleanup?.();effects[i]={deps,cleanup:fn()};}pending=[];},unmount(){effects.forEach(e=>e?.cleanup?.());}};
+  return {calls,navigations,sessionErrors,local,session,compiled:compiled.exports,setRows:r=>{currentRows=r;},render(){si=ri=ei=0;pending=[];return compiled.exports[component]({...defaults,...props});},commit(){for(const {i,fn,deps} of pending){effects[i]?.cleanup?.();effects[i]={deps,cleanup:fn()};}pending=[];},unmount(){effects.forEach(e=>e?.cleanup?.());}};
 }
 async function mount(h){h.render();h.commit();await settle();return h.render();}
 function form(tree){return findAll(tree,n=>n.type==='form'&&n.props['aria-label']==='Pedido para Evento')[0];}
@@ -65,9 +65,88 @@ test('sin marcador local los estados abiertos, inciertos o incoherentes bloquean
   ]){const h=setup({rows:[row]});const tree=await mount(h);assert.equal(form(tree),undefined);assert.match(text(tree),/pendiente, incierto o en revisión/i);assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);assert.equal(h.navigations.length,0);h.unmount();}
 });
 
-test('historial inaccesible, alterado o de otra sesión no rehabilita el formulario',async()=>{
-  for(const reply of [response({ok:false,error:'caída'},503),response({ok:true,identity,orders:[{...paid,url:'https://evil.invalid'}]}),response({ok:true,identity:{userId:12,familyId:21},orders:[]})]){
-    const h=setup({handler:async url=>url.endsWith('/history')?reply:null});await mount(h);assert.equal(form(h.render()),undefined);assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);h.unmount();
+test('historial inaccesible o alterado permite solo transferencia con confirmación del riesgo',async()=>{
+  for(const reply of [response({ok:false,error:'caída'},503),response({ok:true,identity,orders:[{...paid,url:'https://evil.invalid'}]})]){
+    let saved=false;
+    const manual={id:88,eventId:42,requestKey:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',status:'pending',adultQty:1,childQty:0,guestQty:1,memberPriceCents:250,guestPriceCents:400,amountCents:650};
+    const h=setup({handler:async(url,options)=>{
+      if(url.endsWith('/history'))return reply;
+      if(url==='/api/member/events/orders/v3')return response({ok:true,identity,orders:saved?[manual]:[]});
+      if(url.endsWith('/orders/manual/v3')&&options.method==='POST'){saved=true;return response({ok:true,identity,order:manual});}
+    }});
+    let tree=await mount(h);assert.ok(form(tree));assert.match(text(tree),/podrías pagar dos veces/i);
+    assert.equal(findAll(tree,n=>n.type==='input'&&n.props.type==='radio').length,1);
+    inputs(h);let c=checkboxes(h);c[1].props.onChange({target:{checked:true}});submit(h);await settle();
+    assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);
+    c=checkboxes(h);c[0].props.onChange({target:{checked:true}});submit(h);await settle();
+    assert.equal(h.calls.filter(x=>x.options.method==='POST'&&x.url.endsWith('/orders/manual/v3')).length,1);
+    assert.equal(h.calls.filter(x=>x.options.method==='POST'&&x.url.endsWith('/card-orders/v1')).length,0);
+    assert.match(text(h.render()),/consulta con administración antes de transferir/i);assert.equal(h.navigations.length,0);h.unmount();
+  }
+});
+
+test('errores de autorización o identidad no habilitan la excepción de transferencia',async()=>{
+  for(const reply of [response({ok:false,error:'sesión'},401),response({ok:false,error:'prohibido'},403),response({ok:false,error:'sesión'},409),response({ok:true,identity:{userId:12,familyId:21},orders:[]})]){
+    const h=setup({handler:async url=>url.endsWith('/history')?reply:null});await mount(h);
+    assert.equal(form(h.render()),undefined);assert.ok(h.sessionErrors.length);assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);h.unmount();
+  }
+});
+
+test('un intento no terminal conocido sigue bloqueando tras fallar la actualización del historial',async()=>{
+  let fail=false;
+  const h=setup({rows:[{...paid,state:'open',orderStatus:'pending'}],handler:async url=>url.endsWith('/history')&&fail?response({ok:false,error:'caída'},503):null});
+  let tree=await mount(h);assert.equal(form(tree),undefined);fail=true;
+  findAll(tree,n=>n.type==='button'&&text(n).includes('Actualizar historial de este evento'))[0].props.onClick();
+  h.render();h.commit();await settle();tree=h.render();
+  assert.equal(form(tree),undefined);assert.match(text(tree),/desactualizada/i);assert.match(text(tree),/pendiente, incierto o en revisión/i);h.unmount();
+});
+
+test('si vuelve el historial durante el envío, exige revisarlo de nuevo sin crear pedido',async()=>{
+  let checks=0;
+  const h=setup({handler:async url=>url.endsWith('/history')&&++checks===1?response({ok:false,error:'caída'},503):null});
+  await mount(h);inputs(h);checkboxes(h).forEach(c=>c.props.onChange({target:{checked:true}}));submit(h);await settle();
+  assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);assert.match(text(h.render()),/historial vuelve a estar disponible/i);
+  assert.equal(checkboxes(h)[0].props.checked,false);h.unmount();
+});
+
+test('no se salta un intento local ni un reintento manual incierto durante el fallo',async()=>{
+  const draft={requestKey:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',adultQty:1,childQty:0,guestQty:1,expectedMemberPriceCents:250,expectedGuestPriceCents:400};
+  const handler=async url=>url.endsWith('/history')?response({ok:false,error:'caída'},503):null;
+  const card=setup({handler});card.local.setItem('event-card-order:v1:21:42',JSON.stringify({...identity,eventId:42,draft}));
+  let tree=await mount(card);assert.equal(form(tree),undefined);assert.match(text(tree),/Intento de tarjeta guardado/);card.unmount();
+  const manual=setup({handler});manual.session.setItem('event-manual-order:11:21:42',JSON.stringify(draft));
+  tree=await mount(manual);assert.equal(form(tree),undefined);
+  const retry=findAll(tree,n=>n.type==='button'&&text(n).includes('Reintentar la misma solicitud'))[0];assert.ok(retry.props.disabled);manual.unmount();
+});
+
+test('el Checkout guardado no se abre si el historial es inaccesible o falla al reconsultarlo',async()=>{
+  for(const initialFailure of [true,false]){
+    let checks=0;
+    const key='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const draft={requestKey:key,adultQty:1,childQty:0,guestQty:1,expectedMemberPriceCents:250,expectedGuestPriceCents:400};
+    const order={id:90,eventId:42,requestKey:key,adultQty:1,childQty:0,guestQty:1,memberPriceCents:250,guestPriceCents:400,amountCents:650,state:'open',orderStatus:'pending',reviewReason:null,url:'https://checkout.stripe.com/c/pay/cs_test_synthetic'};
+    const h=setup({handler:async url=>{
+      if(url.endsWith('/history')&&(initialFailure||++checks>1))return response({ok:false,error:'caída'},503);
+      if(url.endsWith('/card-orders/v1/'+key))return response({ok:true,identity,order});
+    }});
+    h.local.setItem('event-card-order:v1:21:42',JSON.stringify({...identity,eventId:42,draft}));
+    let tree=await mount(h);findAll(tree,n=>n.type==='button'&&text(n).includes('Consultar estado del intento'))[0].props.onClick();await settle();
+    tree=h.render();const open=findAll(tree,n=>n.type==='button'&&text(n).includes('Abrir Checkout'))[0];assert.ok(open);
+    assert.equal(open.props.disabled,initialFailure);open.props.onClick();await settle();
+    assert.equal(h.navigations.length,0);assert.match(text(h.render()),/No se puede consultar el historial de tarjeta/i);h.unmount();
+  }
+});
+
+test('una sesión que no se puede verificar o una marca de tarjeta nueva impide el envío alternativo',async()=>{
+  for(const problem of ['session','marker']){
+    let afterMount=false;
+    const draft={requestKey:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',adultQty:1,childQty:0,guestQty:1,expectedMemberPriceCents:250,expectedGuestPriceCents:400};
+    const h=setup({handler:async(url,_options,ctx)=>{
+      if(url==='/api/auth/me'&&afterMount&&problem==='session')return response({ok:false,error:'caída'},503);
+      if(url.endsWith('/history')){if(afterMount&&problem==='marker')ctx.local.setItem('event-card-order:v1:21:42',JSON.stringify({...identity,eventId:42,draft}));return response({ok:false,error:'caída'},503);}
+    }});
+    await mount(h);inputs(h);checkboxes(h).forEach(c=>c.props.onChange({target:{checked:true}}));afterMount=true;submit(h);await settle();
+    assert.equal(h.calls.filter(x=>x.options.method==='POST').length,0);assert.equal(h.navigations.length,0);h.unmount();
   }
 });
 
