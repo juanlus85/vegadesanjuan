@@ -14,6 +14,10 @@ const stripeColumns = [
   { table: 'families', column: 'stripe_subscription_id', index: familySubscriptionIndex },
   { table: 'payments', column: 'stripe_payment_intent_id', index: 'uq_payment_intent' },
   { table: 'subscription_attempts', column: 'stripe_subscription_id', index: 'uq_subscription_attempt_subscription' },
+  // Ambos UNIQUE ya forman parte del contrato histórico: nunca crearlos ni
+  // repararlos aquí si faltan. Tampoco convertir los otros IDs históricos.
+  { table: 'ticket_orders', column: 'stripe_session_id', index: 'uq_ticket_stripe_session', requiredIndex: true },
+  { table: 'payments', column: 'stripe_session_id', index: 'uq_payment_session', requiredIndex: true },
 ];
 const requiredIndexes = [
   ['transfer_proofs', 'uq_proof_id_family'],
@@ -262,7 +266,9 @@ async function checkLinkTable(connection, isMaria) {
 // (COLUMN_NAME NULL) y prefijos. Ni uno ni otro es un UNIQUE de columna completa.
 async function indexesOf(connection, table) {
   const [rows] = await connection.query(`SELECT INDEX_NAME AS name, COLUMN_NAME AS column_name,
-    SEQ_IN_INDEX AS seq, NON_UNIQUE AS non_unique, SUB_PART AS sub_part
+    SEQ_IN_INDEX AS seq, NON_UNIQUE AS non_unique, SUB_PART AS sub_part,
+    INDEX_TYPE AS index_type, COLLATION AS direction, NULLABLE AS nullable,
+    \`COMMENT\` AS index_status, INDEX_COMMENT AS index_comment
     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
     ORDER BY INDEX_NAME, SEQ_IN_INDEX`, [table]);
   const groups = new Map();
@@ -332,6 +338,16 @@ async function stripeColumnPreflight(connection, spec, isMaria, requireBinary = 
   if (named && !isFullUniqueColumn(named[1], column)) {
     throw new Error(`El índice ${index} de ${table} es incompatible; debe ser UNIQUE de ${column} completo y de una sola columna.`);
   }
+  if (spec.requiredIndex && c.collation === 'utf8mb4_unicode_ci') {
+    // No se conocen las dependencias de índices funcionales ni el significado
+    // de índices alternativos sobre esta columna. No adivinar al cambiarla.
+    for (const [name, rows] of indexes) {
+      if (rows.some(r => r.column_name == null) ||
+          (rows.some(r => r.column_name === column) && !isFullUniqueColumn(rows, column))) {
+        throw new Error(`Índice ${name} no previsto para la conversión de ${label}; revisar antes del DDL.`);
+      }
+    }
+  }
   // Usar la collation DESTINO, incluyendo su tratamiento de espacios, no la
   // histórica. NULL se excluye como en UNIQUE; no mostrar IDs en el error.
   const [duplicates] = await connection.query(`SELECT 1 FROM \`${table}\` WHERE \`${column}\` IS NOT NULL
@@ -345,12 +361,12 @@ async function stripeColumnPreflight(connection, spec, isMaria, requireBinary = 
 async function migrateStripeColumns(connection, isMaria) {
   for (const spec of stripeColumns) {
     const { table, column, index } = spec;
-    let before = await stripeColumnPreflight(connection, spec, isMaria);
+    let before = await stripeColumnPreflight(connection, spec, isMaria, false, !!spec.requiredIndex);
     if (before.column.collation === 'utf8mb4_unicode_ci') {
       // La lista de nombres es fija; DEFAULT se construye sin interpolar SQL de
       // la BD. No se cambia ni posición, ni contenido, ni índices existentes.
       await connection.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL DEFAULT ${before.defaultSql}`);
-      const after = await stripeColumnPreflight(connection, spec, isMaria, true);
+      const after = await stripeColumnPreflight(connection, spec, isMaria, true, !!spec.requiredIndex);
       if (before.column.default_value !== after.column.default_value ||
           JSON.stringify([...before.indexes]) !== JSON.stringify([...after.indexes])) {
         throw new Error(`No se han conservado DEFAULT e índices de ${table}.${column}; inspeccionar antes de reintentar.`);
@@ -359,8 +375,8 @@ async function migrateStripeColumns(connection, isMaria) {
     }
     // Releer antes de ADD: no duplicar un índice equivalente y detectar de
     // nuevo duplicados o un homónimo incompatible. Exige ventana sin escritores.
-    before = await stripeColumnPreflight(connection, spec, isMaria, true);
-    if (!before.present) await connection.query(`ALTER TABLE \`${table}\` ADD UNIQUE KEY \`${index}\` (\`${column}\`)`);
+    before = await stripeColumnPreflight(connection, spec, isMaria, true, !!spec.requiredIndex);
+    if (!before.present && !spec.requiredIndex) await connection.query(`ALTER TABLE \`${table}\` ADD UNIQUE KEY \`${index}\` (\`${column}\`)`);
   }
 }
 
@@ -437,10 +453,9 @@ async function checkManualTable(connection, existing) {
 }
 
 // IF NOT EXISTS tampoco repara las tablas compartidas con la conciliación Stripe.
-// v1.2.0 creó IDs binarios en instalaciones nuevas, pero conservó otras siete
-// columnas unicode_ci del esquema original. No convertirlas: el runtime de
-// pagos verifica por separado las collations que necesita antes de operar.
-// Solo las tres columnas ya tratadas por stripeColumnPreflight pueden alterarse.
+// v1.2.0 creó IDs binarios en instalaciones nuevas, pero conservó siete
+// columnas unicode_ci del esquema original. Solo se convierten las dos sesiones
+// compartidas que necesita eventos; las otras cinco se dejan intactas.
 const sharedCol = (type, nullable = false, collation = null, defaultValue = nullable ? 'null' : 'none') =>
   ({ type, nullable, collation, defaultValue });
 const sharedBigint = 'bigint unsigned', sharedInt = 'int unsigned', sharedText = 'utf8mb4_unicode_ci', sharedId = 'utf8mb4_bin';
@@ -463,7 +478,7 @@ const sharedStripeTables = {
       id: sharedCol(sharedBigint), event_id: sharedCol(sharedBigint), family_id: sharedCol(sharedBigint),
       member_qty: sharedCol(sharedInt), guest_qty: sharedCol(sharedInt), amount_cents: sharedCol(sharedInt),
       status: sharedCol("enum('pending','paid','expired','cancelled','refunded','needs_review')", false, sharedText, 'pending'),
-      stripe_session_id: sharedCol('varchar(255)', true, sharedHistoricalId), expires_at: sharedCol('datetime', true),
+      stripe_session_id: sharedCol('varchar(255)', true, 'migrating'), expires_at: sharedCol('datetime', true),
       created_at: sharedCol('datetime', false, null, 'now'),
     },
     pk: 'id', unique: [['stripe_session_id']], allowedUnique: [['id', 'family_id']],
@@ -475,7 +490,7 @@ const sharedStripeTables = {
       ticket_order_id: sharedCol(sharedBigint, true), amount_cents: sharedCol(sharedInt),
       provider: sharedCol("enum('manual','stripe')", false, sharedText),
       status: sharedCol("enum('pending','paid','failed','refunded','needs_review')", false, sharedText, 'pending'),
-      stripe_session_id: sharedCol('varchar(255)', true, sharedHistoricalId),
+      stripe_session_id: sharedCol('varchar(255)', true, 'migrating'),
       stripe_payment_intent_id: sharedCol('varchar(255)', true, 'migrating'),
       stripe_invoice_id: sharedCol('varchar(255)', true, sharedHistoricalId), reference: sharedCol('varchar(255)', true, sharedText),
       paid_at: sharedCol('datetime', true), created_at: sharedCol('datetime', false, null, 'now'),
@@ -577,7 +592,7 @@ async function checkSharedStripeTable(connection, table, spec, isMaria, requireA
   }
   // Los índices no demuestran por sí solos que sesiones históricas con
   // unique_checks=0 no hayan dejado datos dudosos. Los identificadores fijos
-  // usan su collation ya comprobada. Los tres campos migrables se comprueban
+  // usan su collation ya comprobada. Los campos migrables se comprueban
   // aparte con la collation destino en stripeColumnPreflight.
   for (const cols of [[spec.pk], ...spec.unique]) {
     const names = cols.map(name => `\`${name}\``);
@@ -731,7 +746,7 @@ export async function verifySchema(connection, isMaria, tableNames, requireAll =
   // Inspeccionar todas las columnas existentes ANTES de cualquier DDL, incluso
   // si una de las otras tablas aún no existe y será creada después.
   for (const spec of stripeColumns) {
-    if (existing.has(spec.table)) await stripeColumnPreflight(connection, spec, isMaria, requireAll, requireAll);
+    if (existing.has(spec.table)) await stripeColumnPreflight(connection, spec, isMaria, requireAll, requireAll || !!spec.requiredIndex);
   }
   for (const [table, spec] of Object.entries(sharedStripeTables)) {
     if (tableNames.includes(table) || existing.has(table)) await requireSharedTriggerVisibility(connection, table, isMaria);

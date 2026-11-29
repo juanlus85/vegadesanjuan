@@ -40,12 +40,8 @@ export function eventCardWebhookConfig() {
 }
 export function eventCardConfig({ checkout = false } = {}) {
   const { mode, webhookSecret } = eventCardWebhookConfig();
-  // La integración de eventos aún no tiene resueltas todas las incidencias de
-  // conciliación y entrega. El flag de entorno no autoriza cobros reales.
-  // No bloquear aquí eventCardWebhookConfig: debe poder recibir pagos tardíos.
-  if (checkout && mode === 'live') {
-    throw new HttpError(503, 'El pago real de entradas está desactivado mientras se completa su revisión.');
-  }
+  // El checkout live requiere activación explícita. El webhook se configura
+  // por separado para seguir recibiendo pagos tardíos al apagar el checkout.
   const key = process.env.EVENT_CARD_STRIPE_SECRET_KEY;
   if (!new RegExp(`^(?:sk|rk)_${mode}_[A-Za-z0-9]+$`).test(key || '')) {
     throw new HttpError(503, 'Stripe para entradas no está configurado correctamente.');

@@ -24,6 +24,8 @@ const convertedIds = [
   ['families', 'stripe_subscription_id'], ['payments', 'stripe_payment_intent_id'],
   ['subscription_attempts', 'stripe_subscription_id'],
 ];
+const sessionIds = [['ticket_orders', 'stripe_session_id'], ['payments', 'stripe_session_id']];
+const retainedIds = historicalIds.filter(([table, column]) => !sessionIds.some(([t, c]) => t === table && c === column));
 const mysqlPromise = createRequire(import.meta.url).resolve('mysql2/promise');
 const binaries = ['/usr/sbin/mariadbd', '/usr/bin/mariadb-install-db'];
 const installed = binaries.every(file => { try { accessSync(file); return true; } catch { return false; } });
@@ -78,6 +80,13 @@ async function definitions(connection, tables) {
     result[table] = rows[0]['Create Table'];
   }
   return result;
+}
+
+// La única diferencia aceptada en SHOW CREATE es la collation de la columna
+// explícitamente migrada; se comprueban todas las otras líneas e índices.
+function normalizeSessionCollation(ddl) {
+  return ddl.split('\n').map(line => /^\s*`stripe_session_id`\s/i.test(line)
+    ? line.replace(/ CHARACTER SET utf8mb4/gi, '').replace(/ COLLATE utf8mb4_(?:unicode_ci|bin)/gi, '') : line).join('\n');
 }
 
 // Todo es ficticio: direcciones .invalid, números, identificadores, documentos y
@@ -244,14 +253,29 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
     t.diagnostic(`v1.2.0 creó ${legacy.tables.length} tablas; se capturaron todas las filas y columnas históricas.`);
 
     await t.test('el migrador actual preserva íntegramente las filas históricas', async () => {
+      for (const table of ['ticket_orders', 'payments']) {
+        const [[comparison]] = await sql.query(`SELECT stripe_session_id = 'cs_synthetic_102' AS equal_id FROM ${quote(table)} WHERE id=${table === 'ticket_orders' ? 102 : 103}`);
+        assert.equal(Number(comparison.equal_id), 1, 'antes de migrar la comparación histórica ignora mayúsculas');
+      }
       const first = migrate(root, database);
       successful(first, 'primera actualización actual');
       const afterNames = await tableNames(sql);
       for (const name of legacy.tables) assert.ok(afterNames.includes(name), `falta tabla histórica ${name}`);
       assert.deepEqual(await snapshot(sql, legacy.tables, legacy.columns), before);
-      assert.deepEqual(await definitions(sql, legacy.tables), definitionsBefore, 'no cambia el DDL histórico');
-      await assertIdCollations(historicalIds, 'utf8mb4_unicode_ci');
+      const afterDefinitions = await definitions(sql, legacy.tables);
+      for (const table of legacy.tables) {
+        const beforeDdl = definitionsBefore[table], afterDdl = afterDefinitions[table];
+        assert.equal(sessionIds.some(([t]) => t === table) ? normalizeSessionCollation(afterDdl) : afterDdl,
+          sessionIds.some(([t]) => t === table) ? normalizeSessionCollation(beforeDdl) : beforeDdl,
+          `${table}: ningún otro cambio de DDL o índice`);
+      }
+      await assertIdCollations(retainedIds, 'utf8mb4_unicode_ci');
+      await assertIdCollations(sessionIds, 'utf8mb4_bin');
       await assertIdCollations(convertedIds, 'utf8mb4_bin');
+      for (const table of ['ticket_orders', 'payments']) {
+        const [[comparison]] = await sql.query(`SELECT stripe_session_id = 'cs_synthetic_102' AS equal_id FROM ${quote(table)} WHERE id=${table === 'ticket_orders' ? 102 : 103}`);
+        assert.equal(Number(comparison.equal_id), 0, 'después de migrar la comparación distingue mayúsculas');
+      }
       const [[linked]] = await sql.query(`SELECT COUNT(*) AS n FROM transfer_proof_payment_links l
         JOIN transfer_proofs p ON p.id=l.proof_id AND p.family_id=l.family_id
         JOIN transfer_proof_data d ON d.proof_id=p.id
@@ -338,6 +362,62 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       assert.deepEqual(await definitions(sql, old.tables), ddl);
     });
 
+    await t.test('trayectoria 75fcf7b → v1.2.0 → v1.3.0 exacta y guarda estricta', async () => {
+      const v130Root = join(dir, 'v130');
+      await mkdir(v130Root);
+      const archive = spawnSync('/usr/bin/git', ['archive', '4a91e2c', 'database', 'scripts', 'server', 'package.json', 'package-lock.json'],
+        { cwd: root, env, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+      assert.equal(archive.status, 0, archive.stderr?.toString());
+      const extracted = spawnSync('/usr/bin/tar', ['-x', '-C', v130Root],
+        { input: archive.stdout, env, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
+      successful(extracted, 'extraer código v1.3.0 exacto');
+      assert.equal(JSON.parse(await readFile(join(v130Root, 'package.json'), 'utf8')).version, '1.3.0');
+      await symlink(join(root, 'node_modules'), join(v130Root, 'node_modules'), 'dir');
+      const name = 'synthetic_v130_exact_path';
+      await makeLegacy(name);
+      successful(migrate(v130Root, name), 'migrador v1.3.0 exacto 4a91e2c');
+      await assertIdCollations(sessionIds, 'utf8mb4_unicode_ci');
+      const names = await tableNames(sql), data = await snapshot(sql, names), ddl = await definitions(sql, names);
+      const { eventCardTransaction, assertEventCardSchema } = await import('../server/lib/event-card-config.js');
+      const pool = mysql.createPool({ socketPath: socket, user: 'root', database: name, connectionLimit: 1 });
+      try {
+        await assert.rejects(eventCardTransaction(pool, assertEventCardSchema), error => error.status === 503 && /esquema/.test(error.message));
+        successful(migrate(root, name), 'migración actual desde v1.3.0');
+        await eventCardTransaction(pool, assertEventCardSchema);
+      } finally { await pool.end(); }
+      await assertIdCollations(sessionIds, 'utf8mb4_bin');
+      await assertIdCollations(retainedIds, 'utf8mb4_unicode_ci');
+      assert.deepEqual(await tableNames(sql), names);
+      assert.deepEqual(await snapshot(sql, names), data);
+      const after = await definitions(sql, names);
+      for (const table of names) assert.equal(sessionIds.some(([t]) => t === table) ? normalizeSessionCollation(after[table]) : after[table],
+        sessionIds.some(([t]) => t === table) ? normalizeSessionCollation(ddl[table]) : ddl[table], table);
+      successful(migrate(root, name), 'reintento desde v1.3.0');
+      assert.deepEqual(await definitions(sql, names), after);
+      assert.deepEqual(await snapshot(sql, names), data);
+    });
+
+    await t.test('UNIQUE conserva NULL y distingue mayúsculas, no espacios finales PAD SPACE', async () => {
+      await sql.query(`USE ${quote(database)}`);
+      await sql.beginTransaction();
+      try {
+        await sql.query(`INSERT INTO ticket_orders (id,event_id,family_id,member_qty,guest_qty,amount_cents,stripe_session_id) VALUES
+          (201,101,101,1,0,250,'cs_SyntheticCase'),(202,101,101,1,0,250,'cs_syntheticcase'),(203,101,101,1,0,250,NULL)`);
+        await sql.query(`INSERT INTO payments (id,family_id,amount_cents,provider,stripe_session_id) VALUES
+          (201,101,250,'stripe','cs_SyntheticCase'),(202,101,250,'stripe','cs_syntheticcase'),(203,101,250,'stripe',NULL)`);
+        for (const table of ['ticket_orders', 'payments']) {
+          const [[count]] = await sql.query(`SELECT COUNT(*) AS n FROM ${quote(table)} WHERE stripe_session_id='cs_SyntheticCase'`);
+          assert.equal(Number(count.n), 1);
+          const [[pad]] = await sql.query(`SELECT stripe_session_id='cs_SyntheticCase ' AS same_id FROM ${quote(table)} WHERE id=201`);
+          assert.equal(Number(pad.same_id), 1, 'utf8mb4_bin tiene semántica PAD SPACE en este servidor');
+        }
+        await assert.rejects(sql.query(`INSERT INTO ticket_orders (id,event_id,family_id,member_qty,guest_qty,amount_cents,stripe_session_id)
+          VALUES (204,101,101,1,0,250,'cs_SyntheticCase ')`), error => error.code === 'ER_DUP_ENTRY');
+        await assert.rejects(sql.query(`INSERT INTO payments (id,family_id,amount_cents,provider,stripe_session_id)
+          VALUES (204,101,250,'stripe','cs_SyntheticCase ')`), error => error.code === 'ER_DUP_ENTRY');
+      } finally { await sql.rollback(); }
+    });
+
     await t.test('pagos de eventos mantienen controles estrictos de esquema y transacción', async () => {
       const { eventCardTransaction, assertEventCardSchema } = await import('../server/lib/event-card-config.js');
       const { default: applicationPool } = await import('../server/lib/db.js');
@@ -346,11 +426,20 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       const historicalPool = poolFor(database);
       const freshPool = poolFor('synthetic_v120_fresh');
       try {
-        // Migrar no equivale a habilitar cobros: las sesiones históricas no
-        // binarias siguen rechazadas dentro de la transacción de creación.
-        await assert.rejects(eventCardTransaction(historicalPool, assertEventCardSchema),
-          error => error.status === 503 && /esquema/.test(error.message));
+        // Tras la conversión pasa la misma guarda que una instalación nueva;
+        // no se crea sesión ni se contacta Stripe.
+        await eventCardTransaction(historicalPool, assertEventCardSchema);
         await eventCardTransaction(freshPool, assertEventCardSchema);
+        for (const [table, column] of sessionIds) {
+          await sql.query(`USE ${quote(database)}`);
+          await sql.query(`ALTER TABLE ${quote(table)} MODIFY ${quote(column)} VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL`);
+          try {
+            await assert.rejects(eventCardTransaction(historicalPool, assertEventCardSchema),
+              error => error.status === 503 && /esquema/.test(error.message), `${table}: guarda estricta`);
+          } finally {
+            await sql.query(`ALTER TABLE ${quote(table)} MODIFY ${quote(column)} VARCHAR(255) COLLATE utf8mb4_bin NULL DEFAULT NULL`);
+          }
+        }
       } finally {
         await historicalPool.end();
         await freshPool.end();
@@ -411,10 +500,23 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
           "ALTER TABLE ticket_orders MODIFY status ENUM('pending','paid','expired','cancelled','refunded','needs_review') NOT NULL DEFAULT 'pending'", /ticket_orders\.status/],
         ['importe de pedido con signo', 'ALTER TABLE ticket_orders MODIFY amount_cents INT NOT NULL',
           'ALTER TABLE ticket_orders MODIFY amount_cents INT UNSIGNED NOT NULL', /ticket_orders\.amount_cents/],
+        ['sesión de pedido de longitud desconocida', 'ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(254) COLLATE utf8mb4_unicode_ci NULL',
+          'ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL', /ticket_orders\.stripe_session_id/],
+        ['sesión de pago con comentario desconocido', "ALTER TABLE payments MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL COMMENT 'sintetico'",
+          'ALTER TABLE payments MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL', /payments\.stripe_session_id/],
+        ['sesión de pedido con DEFAULT no nulo', "ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL DEFAULT 'cs_SINTETICO'",
+          'ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL', /ticket_orders\.stripe_session_id/],
+        ['índice alternativo de sesión desconocido', 'ALTER TABLE ticket_orders ADD KEY ix_synthetic_session (stripe_session_id,event_id)',
+          'ALTER TABLE ticket_orders DROP INDEX ix_synthetic_session', /Índice ix_synthetic_session.*ticket_orders\.stripe_session_id/],
+        ['dependencia generada en pedido', 'ALTER TABLE ticket_orders ADD COLUMN synthetic_generated VARCHAR(255) AS (stripe_session_id) VIRTUAL',
+          'ALTER TABLE ticket_orders DROP COLUMN synthetic_generated', /ticket_orders\.stripe_session_id.*columnas generadas/],
+        ['FK externa hacia sesión de pedido', `CREATE TABLE synthetic_session_fk (stripe_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+          CONSTRAINT fk_synthetic_session FOREIGN KEY (stripe_id) REFERENCES ticket_orders(stripe_session_id)) ENGINE=InnoDB`,
+          'DROP TABLE synthetic_session_fk', /ticket_orders\.stripe_session_id.*clave foránea/],
         ['sin UNIQUE de sesión de pago', 'ALTER TABLE payments DROP INDEX uq_payment_session',
           'ALTER TABLE payments ADD UNIQUE KEY uq_payment_session (stripe_session_id)', /UNIQUE completo.*payments\.stripe_session_id/],
         ['UNIQUE de prefijo no sirve para sesión', 'ALTER TABLE payments DROP INDEX uq_payment_session, ADD UNIQUE KEY uq_payment_session (stripe_session_id(20))',
-          'ALTER TABLE payments DROP INDEX uq_payment_session, ADD UNIQUE KEY uq_payment_session (stripe_session_id)', /UNIQUE completo.*payments\.stripe_session_id/],
+          'ALTER TABLE payments DROP INDEX uq_payment_session, ADD UNIQUE KEY uq_payment_session (stripe_session_id)', /uq_payment_session.*incompatible/],
         ['sin UNIQUE de factura', 'ALTER TABLE payments DROP INDEX uq_payment_invoice',
           'ALTER TABLE payments ADD UNIQUE KEY uq_payment_invoice (stripe_invoice_id)', /UNIQUE completo.*payments\.stripe_invoice_id/],
         ['DEFAULT no nulo inventaría identificadores de pago', "ALTER TABLE payments MODIFY stripe_payment_intent_id VARCHAR(255) COLLATE utf8mb4_bin NULL DEFAULT 'pi_SYNTHETIC_DEFAULT'",
@@ -430,7 +532,7 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
         ['trigger de pago imprevisto', 'CREATE TRIGGER synthetic_payment_trigger BEFORE INSERT ON payments FOR EACH ROW SET NEW.amount_cents=0',
           'DROP TRIGGER synthetic_payment_trigger', /triggers o CHECK.*payments/],
         ['CHECK de pago imprevisto', 'ALTER TABLE payments ADD CONSTRAINT chk_synthetic_payment CHECK (amount_cents >= 0)',
-          'ALTER TABLE payments DROP CONSTRAINT chk_synthetic_payment', /triggers o CHECK.*payments/],
+          'ALTER TABLE payments DROP CONSTRAINT chk_synthetic_payment', /payments\.stripe_session_id.*dependencias CHECK/],
         ['clave de deduplicación de webhook incorrecta', 'ALTER TABLE stripe_events DROP PRIMARY KEY, ADD PRIMARY KEY (event_type)',
           'ALTER TABLE stripe_events DROP PRIMARY KEY, ADD PRIMARY KEY (event_id)', /clave primaria de stripe_events/],
         ['UNIQUE extra podría descartar un webhook distinto', 'ALTER TABLE stripe_events ADD UNIQUE KEY uq_synthetic_event_type (event_type)',
@@ -511,6 +613,44 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       } finally {
         await sql.query(`SET GLOBAL unique_checks=${Number(initial.enabled) === 1 ? 1 : 0}`);
       }
+    });
+
+    await t.test('interrupción entre ALTER de sesiones conserva datos y permite reintento', async () => {
+      const name = 'synthetic_session_partial';
+      const old = await makeLegacy(name);
+      const data = await snapshot(sql, old.tables, old.columns);
+      const preload = join(dir, 'inject-session-alter-failure.cjs');
+      await writeFile(preload, `
+const mysql = require(${JSON.stringify(mysqlPromise)});
+const createPool = mysql.createPool;
+mysql.createPool = function (...args) {
+  const pool = createPool.apply(this, args);
+  const getConnection = pool.getConnection.bind(pool);
+  pool.getConnection = async function (...args) {
+    const connection = await getConnection(...args);
+    const query = connection.query.bind(connection);
+    connection.query = async function (sql, ...args) {
+      if (typeof sql === 'string' && sql.startsWith('ALTER TABLE ') && sql.includes('payments') && sql.includes('MODIFY COLUMN') && sql.includes('stripe_session_id')) throw new Error('FALLO_ENTRE_SESIONES_SINTETICO');
+      return query(sql, ...args);
+    };
+    return connection;
+  };
+  return pool;
+};
+`);
+      const interrupted = migrate(root, name, preload);
+      assert.notEqual(interrupted.status, 0, interrupted.stdout);
+      assert.match(interrupted.stderr, /FALLO_ENTRE_SESIONES_SINTETICO/);
+      assert.match(interrupted.stderr, /DDL ya ejecutado puede haber confirmado cambios/);
+      await assertIdCollations([sessionIds[0]], 'utf8mb4_bin');
+      await assertIdCollations([sessionIds[1]], 'utf8mb4_unicode_ci');
+      assert.deepEqual(await snapshot(sql, old.tables, old.columns), data);
+      successful(migrate(root, name), 'reintento tras primer ALTER');
+      await assertIdCollations(sessionIds, 'utf8mb4_bin');
+      assert.deepEqual(await snapshot(sql, old.tables, old.columns), data);
+      const ddl = await definitions(sql, await tableNames(sql));
+      successful(migrate(root, name), 'segundo reintento tras primer ALTER');
+      assert.deepEqual(await definitions(sql, await tableNames(sql)), ddl);
     });
 
     await t.test('postflight detecta cambio Stripe tras DDL; el reintento no modifica el estado parcial', async () => {

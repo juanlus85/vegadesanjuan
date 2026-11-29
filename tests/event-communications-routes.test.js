@@ -209,6 +209,58 @@ test('Comunicaciones y entregas de eventos: rutas, transacciones y concurrencia'
     const [[unchanged]] = await sql.execute('SELECT status FROM ticket_orders WHERE id=501'); assert.equal(unchanged.status, 'paid');
     const [[payments]] = await sql.execute('SELECT COUNT(*) n FROM payments WHERE ticket_order_id=501'); assert.equal(payments.n, 0);
   });
+  await t.test('Stripe exige revisión del Dashboard y de riesgos no asociados; transferencia no cambia', async () => {
+    await sql.query(`INSERT INTO events (id,title,description,location,starts_at,published,tickets_enabled,price_confirmed,member_price_cents,guest_price_cents,capacity)
+      VALUES (106,'Entrega sintética','','','2099-01-01 12:00:00',1,1,1,250,400,20);
+      INSERT INTO ticket_orders (id,event_id,family_id,member_qty,guest_qty,amount_cents,status,stripe_session_id) VALUES
+      (601,106,1,1,0,250,'paid','cs_test_sintetica601'), (602,106,1,1,0,250,'paid',NULL),
+      (603,106,1,1,0,250,'paid',NULL), (604,106,1,1,0,250,'paid',NULL),
+      (605,106,1,1,0,250,'paid','cs_test_sintetica605');
+      INSERT INTO event_card_attempts (order_id,event_id,family_id,user_id,request_key,reference,environment,adult_qty,child_qty,guest_qty,member_price_cents,guest_price_cents,amount_cents,state,created_at_utc,updated_at_utc)
+      VALUES (602,106,1,11,'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',REPEAT('Z',43),'test',1,0,0,250,400,250,'paid',UTC_TIMESTAMP(),UTC_TIMESTAMP());
+      INSERT INTO payments (family_id,ticket_order_id,amount_cents,provider,status) VALUES (1,603,250,'stripe','paid'),(1,604,250,'manual','paid');`);
+    const mark = (order, body) => request(delivery(order, 106), { method: 'POST', body });
+    const listed = await request('/admin/events/106/attendees');
+    for (const id of [601, 602, 603]) assert.equal(listed.json.orders.find(row => row.id === id).orderMethod, 'card');
+    for (const id of [601, 602, 603]) {
+      const missing = await mark(id, { delivered: true });
+      assert.equal(missing.status, 409); assert.match(missing.json.error, /Dashboard.*reembolsos y disputas/);
+      assert.equal((await mark(id, { delivered: true, confirmStripeDashboard: false })).status, 409);
+      assert.equal((await mark(id, { delivered: true, confirmStripeDashboard: 'true' })).status, 400);
+    }
+    assert.equal((await mark(601, { delivered: true, confirmStripeDashboard: true })).status, 200);
+    const [[firstAudit]] = await sql.execute("SELECT user_id,details FROM audit_log WHERE action='ticket_delivery_changed' AND entity_id='601'");
+    assert.equal(Number(firstAudit.user_id), 33);
+    assert.deepEqual(JSON.parse(firstAudit.details), { eventId: 106, delivered: true, stripeDashboardReviewDeclared: true, stripeUnmatchedRisksDeclaration: 'none' });
+    await sql.query(`INSERT INTO event_card_webhook_events (event_id,event_type,payload_sha256,livemode,object_id,payment_intent_id,reference,order_id,result,reason,created_at_utc)
+      VALUES ('evt_unmatchedSynthetic','refund.updated',UNHEX(REPEAT('01',32)),0,'re_synthetic',NULL,NULL,NULL,'needs_review','risk_unmatched',UTC_TIMESTAMP())`);
+    for (const id of [602, 603]) {
+      const blocked = await mark(id, { delivered: true, confirmStripeDashboard: true });
+      assert.equal(blocked.status, 409); assert.match(blocked.json.error, /riesgos Stripe sin asociar/i);
+      assert.equal((await mark(id, { delivered: true, confirmStripeDashboard: true, confirmStripeUnmatchedRisks: false })).status, 409);
+      assert.equal((await mark(id, { delivered: true, confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true })).status, 200);
+    }
+    const [[audit]] = await sql.execute("SELECT user_id,details FROM audit_log WHERE action='ticket_delivery_changed' AND entity_id='603'");
+    assert.equal(Number(audit.user_id), 33);
+    assert.deepEqual(JSON.parse(audit.details), { eventId: 106, delivered: true, stripeDashboardReviewDeclared: true, stripeUnmatchedRisksDeclaration: 'human_review_without_event_set_or_version' });
+    const confirmations = { delivered: true, confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true };
+    await sql.query('RENAME TABLE event_card_webhook_events TO synthetic_saved_events');
+    try {
+      assert.equal((await mark(605, confirmations)).status, 503, 'no entrega Stripe si el registro de incidencias no está disponible');
+      assert.equal((await mark(604, { delivered: true })).status, 200, 'transferencia no requiere incidencias ni confirmaciones Stripe');
+    }
+    finally { await sql.query('RENAME TABLE synthetic_saved_events TO event_card_webhook_events'); }
+    await sql.query("CREATE TRIGGER synthetic_stripe_audit_failure BEFORE INSERT ON audit_log FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fallo sintético'");
+    try {
+      assert.equal((await mark(605, confirmations)).status, 500);
+      assert.equal((await sql.execute('SELECT COUNT(*) n FROM event_ticket_deliveries WHERE order_id=605'))[0][0].n, 0, 'la auditoría fallida revierte la entrega');
+    } finally { await sql.query('DROP TRIGGER synthetic_stripe_audit_failure'); }
+    assert.equal((await mark(605, confirmations)).status, 200);
+    const [[incident]] = await sql.execute("SELECT order_id,result,reason FROM event_card_webhook_events WHERE event_id='evt_unmatchedSynthetic'");
+    assert.deepEqual(incident, { order_id: null, result: 'needs_review', reason: 'risk_unmatched' });
+    assert.equal((await sql.execute('SELECT COUNT(*) n FROM payments WHERE ticket_order_id IN (601,602)'))[0][0].n, 0, 'no se inventan pagos');
+    assert.equal((await sql.execute("SELECT COUNT(*) n FROM ticket_orders WHERE id BETWEEN 601 AND 604 AND status='paid'"))[0][0].n, 4);
+  });
   let orderId;
   await t.test('reserva y confirmación persisten los avisos sin duplicar en reintentos', async () => {
     assert.equal((await reserve(101, 1, { body: { requestKey: key(1), adultQty: 1, childQty: 0, guestQty: 1, expectedMemberPriceCents: 1, expectedGuestPriceCents: 400 } })).status, 422);
@@ -279,6 +331,9 @@ test('Comunicaciones y entregas de eventos: rutas, transacciones y concurrencia'
       assert.equal((await request('/admin/events/101/orders/505/verify-manual/v1', { method: 'POST', body: { amountCents: 650, reference: 'SIN-TABLA' } })).status, 503);
       assert.equal((await request('/admin/events/101/orders/505/cancel-manual/v1', { method: 'POST', body: { confirmNoPayment: true, reason: 'Revisado' } })).status, 503);
       assert.equal((await sql.execute('SELECT status FROM ticket_orders WHERE id=505'))[0][0].status, 'pending');
+      assert.equal((await deliver(true, {}, 507)).status, 503, 'un pedido pagado sin origen identificable no se entrega');
+      assert.equal((await sql.execute('SELECT COUNT(*) n FROM event_ticket_deliveries WHERE order_id=507'))[0][0].n, 0);
+      assert.equal((await sql.execute("SELECT COUNT(*) n FROM audit_log WHERE action='ticket_delivery_changed' AND entity_id='507'"))[0][0].n, 0);
     } finally { await sql.query('RENAME TABLE synthetic_saved_attempts TO event_card_attempts'); }
   });
   await t.test('esquema con motor no transaccional se rechaza antes de escribir', async () => {

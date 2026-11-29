@@ -12,7 +12,7 @@ let loadFail = scenario === 'messages-error', saveFail = scenario === 'messages-
 let deliveryFail = scenario === 'delivery-error';
 let confirmed = true;
 let orders: any[] = [
-  { id: 8, family_id: 10, family_users: 'Familia ficticia', status: 'paid', ticketsDelivered: false, deliveredAt: null },
+  { id: 8, family_id: 10, family_users: 'Familia ficticia', status: 'paid', ticketsDelivered: false, deliveredAt: null, ...(scenario === 'delivery-card' ? { orderMethod: 'card' } : {}) },
   { id: 9, family_id: 10, status: 'pending', ticketsDelivered: false, deliveredAt: null },
   { id: 10, family_id: 11, status: 'paid', ticketsDelivered: true, deliveredAt: '2026-11-20T10:00:00Z' },
   { id: 11, family_id: 12, status: 'paid', ticketsDelivered: null, deliveredAt: null },
@@ -40,7 +40,7 @@ window.fetch = ((input: RequestInfo | URL, options: RequestInit = {}) => {
     if (loadFail) { loadFail = false; return Promise.reject(new Error('red')); }
     return Promise.resolve(json({ ok: true, ...settings }));
   }
-  if (path === '/api/admin/events/7/attendees') return Promise.resolve(json({ ok: true, orders, rsvps: [], deliveryTrackingAvailable: scenario !== 'unavailable' }));
+  if (path === '/api/admin/events/7/attendees') return Promise.resolve(json({ ok: true, orders, rsvps: [], deliveryTrackingAvailable: scenario !== 'unavailable', cardAttemptTrackingAvailable: scenario !== 'attempts-unavailable' }));
   if (path === '/api/admin/transfer-proofs') return Promise.resolve(json({ ok: true, proofs }));
   if (path === '/api/admin/events/7/orders/8/delivery/v1') {
     orders = orders.map(item => item.id === 8 ? { ...item, ticketsDelivered: true, deliveredAt: '2026-11-29T11:00:00Z' } : item);
@@ -49,7 +49,8 @@ window.fetch = ((input: RequestInfo | URL, options: RequestInit = {}) => {
   }
   throw new Error(`Red no permitida en prueba: ${path}`);
 }) as typeof fetch;
-window.confirm = () => confirmed;
+const prompts: string[] = []; let responses: boolean[] = [];
+window.confirm = message => { prompts.push(String(message)); return responses.length ? responses.shift()! : confirmed; };
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(`${message}; pantalla: ${document.body.textContent}; llamadas: ${calls.map(c => `${c.options.method || 'GET'} ${c.path}`).join(', ')}`); }
 async function flush() { for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); }
 async function click(el: HTMLElement | null | undefined) { check(el, 'Falta control'); await act(async () => { el.click(); }); await flush(); }
@@ -103,6 +104,12 @@ async function main() {
       check(document.documentElement.scrollWidth <= innerWidth + 2, 'Sin desbordamiento horizontal en móvil');
       act(() => root.unmount()); document.getElementById('result')!.textContent = 'OK'; return;
     }
+    if (scenario === 'attempts-unavailable') {
+      check(paid.textContent?.includes('entrega están deshabilitadas') && button('Marcar entradas entregadas', paid)?.disabled, 'Sin registro de intentos no se puede identificar ni entregar el pedido');
+      await click(button('Marcar entradas entregadas', paid));
+      check(posts().length === 0, 'No se envía una entrega con el origen sin verificar');
+      act(() => root.unmount()); document.getElementById('result')!.textContent = 'OK'; return;
+    }
     check(paid.textContent?.includes('Sin marcar como entregadas') && pending.textContent?.includes('Pendiente') && !button('Marcar entradas entregadas', pending), 'Pago pendiente no habilita entrega');
     check(delivered.textContent?.includes('Entregadas') && delivered.textContent?.includes('Registrada:') && button('Marcar entradas entregadas', delivered)?.disabled, 'Estado entregado y fecha');
     check(unknown.textContent?.includes('Sin registro histórico') && unknown.textContent?.includes('Comprueba si las entradas ya se entregaron') && !button('Marcar entradas entregadas', unknown)?.disabled, 'Un pedido histórico requiere comprobación explícita');
@@ -110,8 +117,15 @@ async function main() {
     if (scenario === 'identity') { sessionId = 2; await click(button('Marcar entradas entregadas', paid)); check(posts().length === 0 && document.body.textContent?.includes('Acceso restringido'), 'La sesión cambiada impide el envío'); }
     else {
       confirmed = false; await click(button('Marcar entradas entregadas', paid)); check(posts().length === 0, 'Cancelar no envía'); confirmed = true;
+      if (scenario === 'delivery-card') {
+        check(paid.textContent?.includes('Dashboard de Stripe') && paid.textContent?.includes('reembolsos y disputas') && paid.textContent?.includes('no se asignan automáticamente'), 'Advertencia Stripe visible antes de entregar');
+        check(paid.textContent?.includes('entre tu revisión y la entrega o después') && paid.textContent?.includes('no identifica ni acredita la revisión de eventos concretos'), 'Se explican la carrera y el alcance de la declaración');
+        responses = [true, false]; await click(button('Marcar entradas entregadas', paid)); check(posts().length === 0, 'Cancelar la revisión de incidencias no envía');
+      }
       await click(button('Marcar entradas entregadas', paid));
-      check(posts().length === 1 && posts()[0].options.body === '{"delivered":true}' && (posts()[0].options.headers as any)['X-Expected-User-Id'] === '1', 'Entrega: contrato e identidad');
+      const expectedBody = scenario === 'delivery-card' ? '{"delivered":true,"confirmStripeDashboard":true,"confirmStripeUnmatchedRisks":true}' : '{"delivered":true}';
+      check(posts().length === 1 && posts()[0].options.body === expectedBody && (posts()[0].options.headers as any)['X-Expected-User-Id'] === '1', 'Entrega: contrato e identidad');
+      if (scenario === 'delivery-card') check(prompts.some(p => p.includes('Dashboard de Stripe') && p.includes('reembolsos y disputas')) && prompts.some(p => p.includes('incidencias Stripe sin asociar') && p.includes('entre tu revisión y la entrega o después') && p.includes('no identifica ni acredita la revisión de eventos concretos')), 'Dos confirmaciones explícitas y aviso de carrera');
       if (scenario === 'delivery-error') {
         check(document.body.textContent?.includes('podría haberse registrado') && button('Marcar entradas entregadas', paid)?.disabled, 'Resultado incierto bloquea repetición');
         await click(button('Actualizar asistentes y pedidos')); check(posts().length === 1, 'Sin reintento automático');

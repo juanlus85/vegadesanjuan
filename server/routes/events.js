@@ -586,7 +586,8 @@ router.put('/admin/events/:id/notification-settings', privateNoStore, requireAdm
 router.post('/admin/events/:eventId/orders/:orderId/delivery/v1', privateNoStore, requireAdmin, route(async (req, res) => {
   const id = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId), adminId = expectedAdmin(req), body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some(k => k !== 'delivered')) throw new HttpError(400, 'Datos de entrega no válidos.');
+      Object.keys(body).some(k => !['delivered', 'confirmStripeDashboard', 'confirmStripeUnmatchedRisks'].includes(k)) ||
+      ['confirmStripeDashboard', 'confirmStripeUnmatchedRisks'].some(k => Object.hasOwn(body, k) && typeof body[k] !== 'boolean')) throw new HttpError(400, 'Datos de entrega no válidos.');
   const delivered = bool(body.delivered, 'delivered');
   let result;
   try {
@@ -600,7 +601,7 @@ router.post('/admin/events/:eventId/orders/:orderId/delivery/v1', privateNoStore
       const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
       if (families.length !== 1) throw new HttpError(409, 'La familia del pedido requiere revisión.');
       await checkLockedAdmin(conn, req, adminId);
-      const [orders] = await conn.execute('SELECT id, event_id, family_id, status FROM ticket_orders WHERE id = ? AND event_id = ? FOR UPDATE', [orderId, id]);
+      const [orders] = await conn.execute('SELECT id, event_id, family_id, status, stripe_session_id FROM ticket_orders WHERE id = ? AND event_id = ? FOR UPDATE', [orderId, id]);
       if (orders.length !== 1 || Number(orders[0].family_id) !== family || Number(orders[0].event_id) !== id) throw new HttpError(404, 'Pedido no encontrado.');
       if (delivered && orders[0].status !== 'paid') throw new HttpError(409, 'Solo se puede registrar la entrega de un pedido pagado.');
       const [rows] = await conn.execute('SELECT delivered, delivered_at, delivered_by FROM event_ticket_deliveries WHERE order_id = ? FOR UPDATE', [orderId]);
@@ -612,11 +613,33 @@ router.post('/admin/events/:eventId/orders/:orderId/delivery/v1', privateNoStore
       }
       const wasDelivered = previous ? Number(previous.delivered) === 1 : false;
       if (wasDelivered === delivered) return { delivered, deliveredAt: delivered ? previous.delivered_at : null, replay: true };
+      let stripeReview = null;
+      if (delivered) {
+        // Incluso un intento que todavía no guardó sesión o un pago histórico
+        // Stripe obliga a la revisión; no confiar en el método enviado por UI.
+        // La ausencia de la tabla no prueba que el pedido no sea de tarjeta.
+        const [attempts] = await conn.execute('SELECT order_id FROM event_card_attempts WHERE order_id = ? FOR UPDATE', [orderId]);
+        const [stripePayments] = await conn.execute("SELECT id FROM payments WHERE ticket_order_id = ? AND provider = 'stripe' FOR UPDATE", [orderId]);
+        if (orders[0].stripe_session_id != null || attempts.length || stripePayments.length) {
+          if (body.confirmStripeDashboard !== true) throw new HttpError(409, 'Antes de entregar, comprueba en el Dashboard de Stripe el pago de este pedido, sus reembolsos y disputas, y confirma expresamente la revisión.');
+          // No se asigna el evento a ningún pedido. La revisión es una
+          // precondición por entrega, no modifica ni elimina la incidencia. La
+          // consulta no identifica ni versiona lo revisado por la persona y no
+          // impide que lleguen nuevos webhooks antes o después de la entrega.
+          const [unmatched] = await conn.execute("SELECT event_id FROM event_card_webhook_events WHERE result = 'needs_review' AND reason = 'risk_unmatched' AND order_id IS NULL LIMIT 1 FOR UPDATE");
+          const unmatchedPresent = unmatched.length > 0;
+          if (unmatchedPresent && body.confirmStripeUnmatchedRisks !== true) throw new HttpError(409, 'Hay riesgos Stripe sin asociar. Revisa las incidencias y contrástalas con este pedido en Stripe antes de confirmar; no se atribuyen automáticamente a entradas.');
+          // La auditoría solo conserva la declaración, no la presenta como
+          // verificación de los eventos detectados por esta consulta posterior.
+          stripeReview = { stripeDashboardReviewDeclared: true,
+            stripeUnmatchedRisksDeclaration: body.confirmStripeUnmatchedRisks === true ? 'human_review_without_event_set_or_version' : 'none' };
+        }
+      }
       await conn.execute(`INSERT INTO event_ticket_deliveries (order_id, delivered, delivered_at, delivered_by)
         VALUES (?, ?, ${delivered ? 'UTC_TIMESTAMP()' : 'NULL'}, ?) ON DUPLICATE KEY UPDATE
         delivered = VALUES(delivered), delivered_at = VALUES(delivered_at), delivered_by = VALUES(delivered_by)`, [orderId, delivered ? 1 : 0, delivered ? adminId : null]);
       await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'ticket_delivery_changed', 'ticket_order', ?, ?)",
-        [adminId, String(orderId), JSON.stringify({ eventId: id, delivered })]);
+        [adminId, String(orderId), JSON.stringify({ eventId: id, delivered, ...(stripeReview || {}) })]);
       const [saved] = await conn.execute('SELECT delivered, delivered_at, delivered_by FROM event_ticket_deliveries WHERE order_id = ? FOR UPDATE', [orderId]);
       if (saved.length !== 1 || Number(saved[0].delivered) !== Number(delivered) ||
           (delivered ? saved[0].delivered_at == null || Number(saved[0].delivered_by) !== adminId : saved[0].delivered_at != null || saved[0].delivered_by != null)) {
@@ -626,7 +649,7 @@ router.post('/admin/events/:eventId/orders/:orderId/delivery/v1', privateNoStore
     });
   } catch (error) {
     if (error?.code === 'ER_LOCK_DEADLOCK') throw new HttpError(409, 'La operación entró en conflicto; comprueba el estado de entrega antes de repetir.');
-    unavailableEventFeature(error, ['event_ticket_deliveries']);
+    unavailableEventFeature(error, ['event_ticket_deliveries', 'event_card_attempts', 'event_card_webhook_events']);
   }
   res.json({ ok: true, orderId, ...result });
 }));
@@ -777,6 +800,10 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
     if (!missingEventFeatureTable(error, 'event_card_attempts')) throw error;
     attemptRows = []; cardAttemptTrackingAvailable = false;
   }
+  const [stripePaymentRows] = await db.execute(`SELECT DISTINCT p.ticket_order_id AS order_id
+    FROM payments p JOIN ticket_orders t ON t.id = p.ticket_order_id
+    WHERE t.event_id = ? AND p.provider = 'stripe'`, [id]);
+  const stripePaymentOrders = new Set(stripePaymentRows.map(row => String(row.order_id)));
   const uniqueByOrder = rows => {
     const result = new Map();
     for (const row of rows) {
@@ -810,7 +837,8 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
     const delivery = deliveries.get(String(order.id));
     const ticketsDelivered = delivery == null ? null : Number(delivery.delivered) === 1;
     const detail = details.get(String(order.id)), attempt = attempts.get(String(order.id));
-    const methodMismatch = Boolean(attempt && (String(attempt.event_id) !== String(order.event_id) || String(attempt.family_id) !== String(order.family_id) || order.orderMethod === 'manual'));
+    const stripeEvidence = Boolean(attempt || order.stripe_session_id != null || stripePaymentOrders.has(String(order.id)));
+    const methodMismatch = Boolean((attempt && (String(attempt.event_id) !== String(order.event_id) || String(attempt.family_id) !== String(order.family_id))) || (stripeEvidence && order.orderMethod === 'manual'));
     const quantitiesMatch = row => Number(row.adult_qty) + Number(row.child_qty) === Number(order.member_qty) && Number(row.guest_qty) === Number(order.guest_qty);
     const detailMismatch = Boolean(attempt && (!quantitiesMatch(attempt) || (detail && (!quantitiesMatch(detail) ||
       ['adult_qty', 'child_qty', 'guest_qty'].some(key => Number(attempt[key]) !== Number(detail[key]))))));
@@ -822,8 +850,8 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
       adultQty: known ? known.adult_qty : !attempt ? order.adultQty ?? null : null,
       childQty: known ? known.child_qty : !attempt ? order.childQty ?? null : null,
       guestQty: known ? known.guest_qty : order.guest_qty,
-      // Un intento de tarjeta prevalece incluso si hay datos manuales contradictorios.
-      orderMethod: attempt ? 'card' : order.orderMethod === 'manual' ? 'manual' : order.stripe_session_id != null ? 'card' : null,
+      // La evidencia de tarjeta prevalece aunque haya datos manuales contradictorios.
+      orderMethod: stripeEvidence ? 'card' : order.orderMethod === 'manual' ? 'manual' : null,
       cardAttemptState: attempt?.state ?? null, cardAttemptReason: attempt?.review_reason ?? null,
       cardAttemptMismatch: methodMismatch || detailMismatch,
       ticketsDelivered, deliveredAt: ticketsDelivered ? delivery.delivered_at : null };

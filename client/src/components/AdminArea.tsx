@@ -435,16 +435,19 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   };
   const deliver = async (order: Entity) => {
     const id = String(order.id);
-    if (inFlight.current || loading || deliveryUncertain[id] || !positiveSafeId(event.id) || !positiveSafeId(id) || !positiveSafeId(userId) || order.status !== 'paid' || order.deliveryTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered)) return;
+    if (inFlight.current || loading || deliveryUncertain[id] || !positiveSafeId(event.id) || !positiveSafeId(id) || !positiveSafeId(userId) || order.status !== 'paid' || order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered)) return;
+    const stripe = value(order, 'orderMethod', 'order_method') === 'card' || !!value(order, 'stripe_session_id', 'stripeSessionId');
     const historicalWarning = order.ticketsDelivered === null ? ' No existe un registro anterior: comprueba si las entradas ya se entregaron fuera de la aplicación antes de proceder.' : '';
-    if (!window.confirm(`¿Marcar las entradas del pedido pagado #${id} como entregadas?${historicalWarning} Esta acción registra la entrega; no modifica el pago ni envía entradas.`)) return;
+    const stripeWarning = stripe ? ' ¿Has comprobado ahora en el Dashboard de Stripe que el pago corresponde a este pedido y su estado, incluidos reembolsos y disputas, permite entregar?' : '';
+    if (!window.confirm(`¿Marcar las entradas del pedido pagado #${id} como entregadas?${historicalWarning}${stripeWarning} Esta acción registra la entrega; no modifica el pago ni envía entradas.`)) return;
+    if (stripe && !window.confirm('¿Declaras haber consultado las incidencias Stripe sin asociar disponibles en tu revisión y haberlas contrastado con este pedido en el Dashboard y que, según tu comprobación, no impiden entregarlo? Pueden aparecer incidencias nuevas entre tu revisión y la entrega o después, incluso por webhooks retrasados. Esta declaración no identifica ni acredita la revisión de eventos concretos. Un evento sin asociar no se atribuye automáticamente a entradas. Si no puedes comprobarlo, cancela y solicita revisión.')) return;
     inFlight.current = true; setSending(id); setNotice(null); let sent = false;
     try {
       await assertAdminSession(userId);
       if (!alive.current) return;
       sent = true;
       const result = await api(`/api/admin/events/${encodeURIComponent(String(event.id))}/orders/${encodeURIComponent(id)}/delivery/v1`, {
-        ...adminRequestOptions(userId), method: 'POST', headers: { 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ delivered: true }),
+        ...adminRequestOptions(userId), method: 'POST', headers: { 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ delivered: true, ...(stripe ? { confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true } : {}) }),
       });
       if (result.ok !== true) throw new Error('Respuesta incompleta');
       const data = await readAttendees();
@@ -461,7 +464,9 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
       if (!alive.current) return;
       if (!sent && error instanceof ApiError && [401, 403].includes(error.status)) { onSessionError(error); return; }
       if (sent) setDeliveryUncertain(previous => ({ ...previous, [id]: true }));
-      setNotice({ kind: 'error', text: sent ? `No se pudo confirmar el resultado para el pedido #${id}: la entrega podría haberse registrado. Actualiza asistentes y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la entrega.' });
+      setNotice({ kind: 'error', text: sent && error instanceof ApiError && error.status === 409
+        ? `${error.message} Actualiza asistentes y revisa el pedido antes de volver a actuar.`
+        : sent ? `No se pudo confirmar el resultado para el pedido #${id}: la entrega podría haberse registrado. Actualiza asistentes y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la entrega.' });
     } finally { inFlight.current = false; if (alive.current) setSending(''); }
   };
   const updateDraft = (id: string, patch: Partial<OrderDraft>) => setDrafts(previous => ({ ...previous, [id]: { ...(previous[id] || emptyOrderDraft()), ...patch } }));
@@ -524,10 +529,11 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
         <EventBreakdown item={order} /><p className="pv-note">Método: {manual ? 'Transferencia manual' : method === 'card' || (!method && value(order, 'stripe_session_id', 'stripeSessionId')) ? 'Tarjeta (Stripe)' : 'No indicado'} · Estado del pedido: <Badge tone={statusTone(order.status)}>{statusText(order.status)}</Badge></p>
         {order.cardAttemptState != null && <p className="pv-note">Estado del intento de tarjeta: <Badge tone={statusTone(order.cardAttemptState)}>{({ created: 'Creado', open: 'Abierto' } as Record<string, string>)[String(order.cardAttemptState)] || statusText(order.cardAttemptState)}</Badge> · Motivo: {order.cardAttemptReason || 'Sin motivo registrado'}</p>}
         {order.cardAttemptMismatch && <Notice kind="error">Los datos de método, evento, familia o cantidades del intento de tarjeta son contradictorios. Solicita revisión; no lo gestiones como transferencia.</Notice>}
-        {order.cardAttemptTrackingAvailable === false && <p className="pv-note">No se puede comprobar el registro de intentos de tarjeta. La gestión manual está deshabilitada hasta instalarlo.</p>}
+        {order.cardAttemptTrackingAvailable === false && <p className="pv-note">No se puede comprobar el registro de intentos de tarjeta. La gestión manual y la entrega están deshabilitadas hasta que esté disponible.</p>}
+        {(method === 'card' || (!method && value(order, 'stripe_session_id', 'stripeSessionId'))) && order.status === 'paid' && <Notice kind="error">Antes de entregar, comprueba en el Dashboard de Stripe el pago de este pedido, sus reembolsos y disputas. Consulta también las incidencias Stripe sin asociar: no se asignan automáticamente a entradas. Pueden aparecer incidencias nuevas entre tu revisión y la entrega o después; la declaración no identifica ni acredita la revisión de eventos concretos. Si no puedes comprobarlo, no entregues y solicita revisión.</Notice>}
         <p className="pv-note">Entrega de entradas: <Badge tone={order.ticketsDelivered === true ? 'good' : 'neutral'}>{order.ticketsDelivered === true ? 'Entregadas' : order.ticketsDelivered === false ? 'Sin marcar como entregadas' : order.deliveryTrackingAvailable ? 'Sin registro histórico' : 'Estado no disponible'}</Badge>{order.ticketsDelivered === true && order.deliveredAt ? ` · Registrada: ${date(order.deliveredAt, true)}` : ''}</p>
         {order.ticketsDelivered === null && order.deliveryTrackingAvailable === true && <p className="pv-note">Comprueba si las entradas ya se entregaron antes de registrar la entrega; no hay constancia anterior en la aplicación.</p>}
-        {order.status === 'paid' ? <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={order.deliveryTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered) || !positiveSafeId(event.id) || !positiveSafeId(id) || !!sending || loading || !!deliveryUncertain[id]} onClick={() => void deliver(order)} aria-label={`Marcar entradas entregadas del pedido ${id}`}>{sending === id ? 'Registrando…' : 'Marcar entradas entregadas'}</button> : <p className="pv-note">La entrega solo se puede marcar para pedidos pagados. El pago y la entrega son estados distintos.</p>}
+        {order.status === 'paid' ? <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered) || !positiveSafeId(event.id) || !positiveSafeId(id) || !!sending || loading || !!deliveryUncertain[id]} onClick={() => void deliver(order)} aria-label={`Marcar entradas entregadas del pedido ${id}`}>{sending === id ? 'Registrando…' : 'Marcar entradas entregadas'}</button> : <p className="pv-note">La entrega solo se puede marcar para pedidos pagados. El pago y la entrega son estados distintos.</p>}
         <h3 style={{ marginTop: 15 }}>Justificantes del pedido #{id}</h3>
         {proofs === null ? <p className="pv-note">Lista de justificantes no disponible; no se puede concluir que no existan.</p> : associated.length ? <div className="pv-stack">{associated.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div> : <p className="pv-note">No hay justificantes vinculados visibles para este pedido. Los históricos sin vincular no se asignan automáticamente.</p>}
         {historical.length > 0 && <><h3 style={{ marginTop: 15 }}>Justificantes históricos sin vincular de esta familia</h3><p className="pv-note">Podrían corresponder a este pedido, pero no se asignan automáticamente.</p><div className="pv-stack">{historical.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div></>}

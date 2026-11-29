@@ -198,6 +198,7 @@ test('Checkout de entradas: MariaDB aislado, proveedor falso y webhook firmado s
     const [[delivery]]=await sql.execute('SELECT delivered,delivered_at,delivered_by FROM event_ticket_deliveries WHERE order_id=?',[order.id]);
     assert.equal(delivery.delivered,0);assert.equal(delivery.delivered_at,null);assert.equal(delivery.delivered_by,null);
     assert.ok((await sql.execute("SELECT COUNT(*) n FROM event_notice_outbox WHERE order_id=? AND kind='pending'",[order.id]))[0][0].n>=1);
+    creationEnabled=false; // El webhook no depende de la autorización de nuevas sesiones.
     s=sessions.get(dborder.stripe_session_id);const paid={...s,status:'complete',payment_status:'paid',payment_intent:'pi_fake1'};
     assert.equal((await webhook('checkout.session.completed',paid,{signature:false})).status,400);
     const done=await webhook('checkout.session.completed',paid,{eventId:'evt_paid1'});assert.equal(done.status,200);
@@ -213,6 +214,7 @@ test('Checkout de entradas: MariaDB aislado, proveedor falso y webhook firmado s
     assert.equal((await sql.execute('SELECT status FROM payments WHERE ticket_order_id=?',[order.id]))[0][0].status,'needs_review');
     assert.equal((await webhook('checkout.session.completed',paid)).status,200);
     assert.equal((await status(41,key)).json.order.orderStatus,'needs_review');
+    creationEnabled=true;
   });
   await t.test('competencia de aforo y pedido pendiente entre métodos',async()=>{
     const outcomes=await Promise.all([create(42,body(),11),create(42,body(),22)]);assert.deepEqual(outcomes.map(x=>x.status).sort(),[201,422]);
