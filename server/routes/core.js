@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import db from '../lib/db.js';
 import { checkOrigin, requireUser, requireAdmin } from '../lib/auth.js';
 import { madridYear } from '../lib/annual.js';
-import { EDITABLE_SETTINGS, PUBLIC_SETTINGS, getSettings, validateSetting, isEmail, mailConfigured, sendMail } from '../lib/mail.js';
+import { EDITABLE_SETTINGS, PUBLIC_SETTINGS, getSettings, validateSetting, isEmail, mailConfigured, sendMail, verifySmtp, logSmtpFailure } from '../lib/mail.js';
 
 const router = Router();
 router.use(checkOrigin);
@@ -18,6 +18,7 @@ const loginLimit = limiter(12);
 const registerLimit = limiter(6, 60 * 60 * 1000);
 const contactLimit = limiter(8, 60 * 60 * 1000);
 const resetLimit = limiter(6, 60 * 60 * 1000);
+const smtpDiagnosticLimit = limiter(5);
 const dummyHash = bcrypt.hashSync('comparacion-sin-usuario-para-igualar-coste', 12);
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 const bad = message => { throw new HttpError(400, message); };
@@ -257,6 +258,7 @@ router.post('/contact', contactLimit, wrap(async (req, res) => {
   try {
     ({ deliveries } = await sendMail({ to: recipients, replyTo: email, subject: 'Nuevo mensaje de contacto', text: `Nombre: ${name}\nCorreo: ${email}\n\n${message}`, settings }));
   } catch (error) {
+    logSmtpFailure('contact', error);
     deliveries = error.deliveries || recipients.map(recipient => ({ recipient, status: 'unknown' }));
   }
   const acceptedCount = deliveries.filter(item => item.status === 'accepted').length;
@@ -603,6 +605,35 @@ router.post('/admin/charges/historical', requireAdmin, wrap(async (req, res) => 
 router.get('/admin/settings', requireAdmin, wrap(async (_req, res) => {
   const settings = await getSettings();
   res.json({ ok: true, settings, smtpConfigured: mailConfigured(settings, true) });
+}));
+const smtpDiagnosticsInFlight = new Set();
+const smtpSessionChanged = () => new HttpError(409, 'Tu sesión o cuenta ha cambiado; recarga la página o inicia sesión de nuevo.');
+router.post('/admin/settings/smtp-diagnostics', (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); }, requireAdmin, smtpDiagnosticLimit, wrap(async (req, res) => {
+  const userId = idOf(req.get('X-Expected-User-Id'));
+  if (userId !== Number(req.session.userId) || req.session.role !== 'admin') throw smtpSessionChanged();
+  if (Object.keys(body(req)).length) bad('La solicitud de diagnóstico no es válida.');
+  if (smtpDiagnosticsInFlight.has(userId)) return res.status(409).json({ ok: false, error: 'Ya hay una comprobación SMTP en curso.' });
+  smtpDiagnosticsInFlight.add(userId);
+  try {
+    let result;
+    try { result = await verifySmtp(await getSettings()); }
+    catch {
+      console.error('SMTP: diagnóstico other OTHER');
+      result = { verified: false, category: 'other', message: 'No se pudo comprobar la conexión SMTP. Revisa la configuración y consulta al proveedor.' };
+    }
+    // A concurrent logout or role change must not expose a stale result.
+    if (typeof req.session?.reload !== 'function') throw smtpSessionChanged();
+    await new Promise((resolve, reject) => req.session.reload(error => error ? reject(smtpSessionChanged()) : resolve()));
+    if (!req.session || Number(req.session.userId) !== userId || req.session.role !== 'admin') throw smtpSessionChanged();
+    let accounts;
+    try { [accounts] = await db.execute('SELECT id, family_id, role, active FROM users WHERE id = ? LIMIT 1', [userId]); }
+    catch {
+      console.error('SMTP: diagnóstico other OTHER');
+      return res.status(503).json({ ok: false, error: 'No se pudo comprobar la sesión de administración.' });
+    }
+    if (!accounts[0] || Number(accounts[0].id) !== userId || !accounts[0].active || accounts[0].role !== 'admin') throw smtpSessionChanged();
+    return res.json({ ok: true, identity: { userId }, ...result });
+  } finally { smtpDiagnosticsInFlight.delete(userId); }
 }));
 router.put('/admin/settings', requireAdmin, wrap(async (req, res) => {
   const data = body(req), supplied = data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) ? data.settings : data;
