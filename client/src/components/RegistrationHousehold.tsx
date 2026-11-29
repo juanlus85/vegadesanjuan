@@ -10,7 +10,7 @@ export interface RegistrationHouseholdValue {
     email: string;
     birthDate: string;
   };
-  children: { birthDate: string }[];
+  children: { name: string; birthDate: string }[];
   comments: string;
 }
 
@@ -88,6 +88,8 @@ export function validateRegistrationHousehold(value: RegistrationHouseholdValue,
     }
   }
   if (!Array.isArray(value.children) || value.children.length > 5) return 'Indica entre 0 y 5 hijos convivientes.';
+  const invalidChildName = value.children.findIndex(child => typeof child.name !== 'string' || child.name.trim().length > 160 || /[\x00-\x1f\x7f-\x9f]/.test(child.name));
+  if (invalidChildName !== -1) return `El nombre del hijo o hija ${invalidChildName + 1} no es válido.`;
   const invalidChild = value.children.findIndex(child => !isValidOptionalHouseholdBirthDate(child.birthDate, maxBirthDate));
   if (invalidChild !== -1) return `La fecha de nacimiento del hijo o hija ${invalidChild + 1} debe ser real y no futura.`;
   if (value.comments.length > MAX_COMMENTS || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value.comments)) {
@@ -116,12 +118,12 @@ export default function RegistrationHousehold({ value, onChange, maxBirthDate }:
 
   function changeChildCount(count: number) {
     const children = value.children.slice(0, count);
-    while (children.length < count) children.push({ birthDate: '' });
+    while (children.length < count) children.push({ name: '', birthDate: '' });
     onChange({ ...value, children });
   }
 
-  function updateChild(index: number, birthDate: string) {
-    onChange({ ...value, children: value.children.map((child, i) => i === index ? { ...child, birthDate } : child) });
+  function updateChild(index: number, field: 'name' | 'birthDate', next: string) {
+    onChange({ ...value, children: value.children.map((child, i) => i === index ? { ...child, [field]: next } : child) });
   }
 
   return <section className="registration-household" aria-labelledby={`${id}-heading`}>
@@ -154,10 +156,14 @@ export default function RegistrationHousehold({ value, onChange, maxBirthDate }:
           {[0, 1, 2, 3, 4, 5].map(count => <option key={count} value={count}>{count}</option>)}
         </select>
       </label>
-      {value.children.map((child, index) => <label className="registration-household__label" key={index}>
-        <span>Fecha de nacimiento del hijo o hija {index + 1} <span className="registration-household__optional">(opcional)</span></span>
-        <input type="date" min={MIN_BIRTH_DATE} max={maxBirthDate} value={child.birthDate} onChange={event => updateChild(index, event.target.value)} />
-      </label>)}
+      {value.children.map((child, index) => <div className="registration-household__row" key={index}>
+        <label className="registration-household__label"><span>Nombre del hijo o hija {index + 1} <span className="registration-household__optional">(opcional)</span></span>
+          <input type="text" maxLength={160} value={child.name} onChange={event => updateChild(index, 'name', event.target.value)} />
+        </label>
+        <label className="registration-household__label"><span>Fecha de nacimiento del hijo o hija {index + 1} <span className="registration-household__optional">(opcional)</span></span>
+          <input type="date" min={MIN_BIRTH_DATE} max={maxBirthDate} value={child.birthDate} onChange={event => updateChild(index, 'birthDate', event.target.value)} />
+        </label>
+      </div>)}
     </div>
 
     <label className="registration-household__label"><span>Comentarios u otra información <span className="registration-household__optional">(opcional)</span></span>

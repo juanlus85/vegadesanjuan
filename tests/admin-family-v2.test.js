@@ -6,7 +6,7 @@ import db from '../server/lib/db.js';
 import router from '../server/routes/core.js';
 
 const origin = 'http://localhost:3333';
-const valid = { name: 'Titular ficticio', contactEmail: 'CONTACTO@example.invalid', phone: '600 000 000', address: 'Dirección ficticia', birthDate: '1980-02-29', paymentPreference: 'subscription', secondAssociate: { enabled: true, name: 'Segunda', surname: 'Persona', phone: '+34 611 222 333', email: 'SEGUNDA@example.invalid', birthDate: '1984-02-29' }, children: [{ birthDate: '2015-01-02' }, {}], comments: 'Comentario privado\nLínea 2', members: [{ name: 'Otra persona', relationship: 'Familiar', birthDate: '2000-01-01' }] };
+const valid = { name: 'Titular ficticio', contactEmail: 'CONTACTO@example.invalid', phone: '600 000 000', address: 'Dirección ficticia', birthDate: '1980-02-29', paymentPreference: 'subscription', secondAssociate: { enabled: true, name: 'Segunda', surname: 'Persona', phone: '+34 611 222 333', email: 'SEGUNDA@example.invalid', birthDate: '1984-02-29' }, children: [{ name: '  Lucía  ', birthDate: '2015-01-02' }, {}], comments: 'Comentario privado\nLínea 2', members: [{ name: 'Otra persona', relationship: 'Familiar', birthDate: '2000-01-01' }] };
 
 function fakeDatabase() {
   let state = { users: [{ id: 1, role: 'admin', active: 1, family_id: null }, { id: 2, role: 'member', active: 1, family_id: 4 }], families: [], members: [], dates: [], contacts: [], secondContacts: [], preferences: [], details: [], audits: [], history: [], charges: [] };
@@ -75,7 +75,7 @@ test('administración v2 conserva todos los datos, sin cuenta, consentimiento, h
   const response = await post(request); assert.equal(response.status, 201); assert.deepEqual(response.json, { ok: true, familyCreateVersion: 2, id: 10, identity: { userId: 1 } });
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(fake.state.families.map(f => f.status), ['pending']); assert.equal(fake.state.users.length, 2);
-  assert.deepEqual(fake.state.members.map(m => [m.name, m.relationship]), [['Titular ficticio', 'Titular'], ['Segunda Persona', 'Segundo asociado'], ['', 'Hijo/a'], ['', 'Hijo/a'], ['Otra persona', 'Familiar']]);
+  assert.deepEqual(fake.state.members.map(m => [m.name, m.relationship]), [['Titular ficticio', 'Titular'], ['Segunda Persona', 'Segundo asociado'], ['Lucía', 'Hijo/a'], ['', 'Hijo/a'], ['Otra persona', 'Familiar']]);
   assert.deepEqual(fake.state.members.map(m => fake.state.dates.find(d => d.member_id === m.id)?.birth_date ?? null), ['1980-02-29', '1984-02-29', '2015-01-02', null, '2000-01-01']);
   assert.equal(fake.state.contacts[0].contact_email, 'contacto@example.invalid'); assert.equal(fake.state.secondContacts[0].email, 'segunda@example.invalid'); assert.equal(fake.state.preferences[0].payment_preference, 'subscription'); assert.equal(fake.state.details[0].comments, valid.comments);
   assert.equal(fake.state.audits.length, 1); assert.deepEqual(fake.state.audits[0], { userId: 1, action: 'admin_family_create_v2', entityId: '10', details: null });
@@ -91,7 +91,7 @@ test('administración v2 conserva todos los datos, sin cuenta, consentimiento, h
   const escaped = await request('/admin/export/admin-family-contacts'); assert.match(escaped.text, /"'=FORMULA"/);
 }));
 test('validación previa rechaza credenciales, consentimiento, fechas y datos incoherentes sin iniciar transacción', async () => withApp(async (fake, request) => {
-  for (const invalid of [{ password: 'no' }, { privacyAccepted: true }, { status: 'active' }, { existingBefore2026: true }, { contactEmail: 'malo' }, { birthDate: '9999-01-01' }, { birthDate: '2023-02-29' }, { children: Array(6).fill({}) }, { secondAssociate: { enabled: false, name: 'Incoherente' } }, { members: [{ name: 'x', relationship: 'Titular' }] }, { unexpected: 1 }]) {
+  for (const invalid of [{ password: 'no' }, { privacyAccepted: true }, { status: 'active' }, { existingBefore2026: true }, { contactEmail: 'malo' }, { birthDate: '9999-01-01' }, { birthDate: '2023-02-29' }, { children: Array(6).fill({}) }, { children: [{ name: null }] }, { children: [{ name: 'x'.repeat(161) }] }, { children: [{ name: 'Nombre\u0085' }] }, { secondAssociate: { enabled: false, name: 'Incoherente' } }, { members: [{ name: 'x', relationship: 'Titular' }] }, { unexpected: 1 }]) {
     const result = await post(request, { ...valid, ...invalid }); assert.equal(result.status, 400, JSON.stringify(invalid)); assert.equal(result.json.familyCreateRejected, true); assert.equal(result.json.familyCreateVersion, 2);
   }
   assert.equal(fake.connections, 0); assert.equal(fake.state.families.length, 0);

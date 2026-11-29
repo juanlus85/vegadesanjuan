@@ -120,8 +120,8 @@ function registrationV2Of(data, members) {
   if (!second.enabled && (name || surname || phone || email || birthDate)) bad('No indiques datos de un segundo asociado cuando has elegido no.');
   if (!Array.isArray(data.children) || data.children.length > 5) bad('La lista de hijos debe contener entre 0 y 5 elementos.');
   const children = data.children.map(child => {
-    onlyKeys(child, ['birthDate'], 'Los datos de un hijo');
-    return { birthDate: birthDateOf(child.birthDate, { optional: true }) };
+    onlyKeys(child, ['name', 'birthDate'], 'Los datos de un hijo');
+    return { name: optionalV2Text(child.name, 'El nombre del hijo', 160), birthDate: birthDateOf(child.birthDate, { optional: true }) };
   });
   if (1 + members.length + Number(second.enabled) + children.length > 100) bad('La familia no puede tener más de 100 personas.');
   const comments = data.comments === undefined ? '' : data.comments;
@@ -242,7 +242,7 @@ async function register(req, res, version) {
         if (v2.second.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [second.insertId, v2.second.birthDate]);
       }
       for (const child of v2.children) {
-        const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [f.insertId, '', 'Hijo/a']);
+        const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [f.insertId, child.name, 'Hijo/a']);
         if (child.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, child.birthDate]);
       }
     }
@@ -830,7 +830,7 @@ router.post('/admin/families/v2', privateNoStore, requireAdmin, wrap(async (req,
       if (v2.second.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [second.insertId, v2.second.birthDate]);
     }
     for (const child of v2.children) {
-      const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [family.insertId, '', 'Hijo/a']);
+      const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [family.insertId, child.name, 'Hijo/a']);
       if (child.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, child.birthDate]);
     }
     for (const member of members) {

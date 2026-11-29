@@ -217,12 +217,12 @@ test('v1 permanece compatible; v2 conserva exactamente personas, fechas, contact
     const old = await post(request, '/auth/register', { ...v1, email: 'v1@example.invalid', members: [{ name: 'Genérico', relationship: 'Hijo', birthDate: '' }] });
     assert.equal(old.status, 201); assert.equal(old.json.registrationVersion, undefined);
     assert.equal(fake.state.details.length, 0); assert.equal(fake.state.contacts.length, 0);
-    const data = { ...base, email: 'completa@example.invalid', secondAssociate: { enabled: true, name: '  Sol  ', surname: '  Ejemplo  ', phone: '+34 612 345 678', email: 'OTRO@EXAMPLE.INVALID', birthDate: '1984-02-29' }, children: [{ birthDate: '2015-05-06' }, {}, { birthDate: '' }], members: [{ name: 'Genérico', relationship: 'Vecino', birthDate: '2000-02-29' }], comments: ' Primera línea\n=Segunda línea ' };
+    const data = { ...base, email: 'completa@example.invalid', secondAssociate: { enabled: true, name: '  Sol  ', surname: '  Ejemplo  ', phone: '+34 612 345 678', email: 'OTRO@EXAMPLE.INVALID', birthDate: '1984-02-29' }, children: [{ name: '  Lucía  ', birthDate: '2015-05-06' }, {}, { birthDate: '' }], members: [{ name: 'Genérico', relationship: 'Vecino', birthDate: '2000-02-29' }], comments: ' Primera línea\n=Segunda línea ' };
     const created = await post(request, '/auth/register/v2', data);
     assert.equal(created.status, 201); assert.equal(created.json.registrationVersion, 2);
     const fid = created.json.family.id, uid = created.json.user.id;
     const rows = fake.state.members.filter(m => m.family_id === fid);
-    assert.deepEqual(rows.map(m => [m.name, m.relationship]), [['Titular ficticio', 'Titular'], ['Sol Ejemplo', 'Segundo asociado'], ['', 'Hijo/a'], ['', 'Hijo/a'], ['', 'Hijo/a'], ['Genérico', 'Vecino']]);
+    assert.deepEqual(rows.map(m => [m.name, m.relationship]), [['Titular ficticio', 'Titular'], ['Sol Ejemplo', 'Segundo asociado'], ['Lucía', 'Hijo/a'], ['', 'Hijo/a'], ['', 'Hijo/a'], ['Genérico', 'Vecino']]);
     assert.deepEqual(rows.map(m => fake.state.dates.find(d => d.member_id === m.id)?.birth_date ?? null), ['1980-01-01', '1984-02-29', '2015-05-06', null, null, '2000-02-29']);
     assert.deepEqual(fake.state.contacts.find(c => c.member_id === rows[1].id), { member_id: rows[1].id, given_name: 'Sol', surname: 'Ejemplo', phone: '+34 612 345 678', email: 'otro@example.invalid' });
     const result = await request('/member/registration-details', { user: uid });
@@ -282,7 +282,8 @@ test('v2 rechaza valores inválidos y no realiza ninguna escritura parcial', asy
       ...['no-correo', 'a..b@example.invalid', '.a@example.invalid', 'a@-ejemplo.invalid', 'a@ejemplo..invalid'].map(email => ({ secondAssociate: { enabled: true, email } })),
       ...['2023-02-29', '9999-01-01', ' ', 42].map(birthDate => ({ secondAssociate: { enabled: true, birthDate } })),
       { children: undefined }, { children: null }, { children: {} }, { children: Array.from({ length: 6 }, () => ({})) },
-      { children: [null] }, { children: [''] }, { children: [{ birthDate: '2024-02-30' }] }, { children: [{ birthDate: '9999-01-01' }] }, { children: [{ name: 'No se descarta silenciosamente' }] },
+      { children: [null] }, { children: [''] }, { children: [{ birthDate: '2024-02-30' }] }, { children: [{ birthDate: '9999-01-01' }] },
+      { children: [{ name: null }] }, { children: [{ name: 'a'.repeat(161) }] }, { children: [{ name: 'Nombre\u0085' }] }, { children: [{ unknown: 'no' }] },
       { comments: null }, { comments: 'x'.repeat(2001) }, { comments: 'peligro\u0000' }, { comments: 'peligro\u0085' },
       { secondAssociate: { enabled: true, extra: 'no' } }, { typo: 1 }, { members: [{ name: 'A', unexpected: true }] },
       { members: Array.from({ length: 99 }, () => ({ name: 'X' })), secondAssociate: { enabled: true } },

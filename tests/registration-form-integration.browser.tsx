@@ -198,8 +198,10 @@ async function run() {
     chooseSecond('yes'); fillSecond();
     setChildren('0'); check(!form().querySelector('.registration-household__children input'), 'Cero hijos no crea nombres o fechas ficticios');
     setChildren('2');
-    const dates = [...form().querySelectorAll<HTMLInputElement>('.registration-household__children input')];
-    check(dates.length === 2 && dates.every(date => !date.required), 'Dos fechas opcionales para los hijos');
+    const dates = [...form().querySelectorAll<HTMLInputElement>('.registration-household__children input[type=date]')];
+    const names = [...form().querySelectorAll<HTMLInputElement>('.registration-household__children input[type=text]')];
+    check(dates.length === 2 && dates.every(date => !date.required) && names.length === 2 && names.every(name => !name.required), 'Dos nombres y fechas opcionales para los hijos');
+    inputValue(names[0], 'Lucía'); inputValue(names[1], 'Mario');
     inputValue(dates[0], '2010-01-02'); inputValue(dates[1], '2012-02-29');
     check(!form().querySelector('.member-entry'), 'No se crean entradas genéricas ni nombres ficticios');
   } else if (scenario === 'real-proof') {
@@ -224,7 +226,7 @@ async function run() {
   const payload = submit();
   const expectedAddress = scenario === 'apartment' ? 'Madrid, n.º 7 bis, Valparaíso, bloque 16, piso Ático, letra D' : 'Madrid, n.º 7 bis, Real de Valdomina';
   const expectedSecond = scenario === 'apartment' ? { enabled: true, name: 'Segunda', surname: 'Persona Sintética', phone: '+34 611 222 333', email: 'segunda@example.invalid', birthDate: '1981-03-04' } : scenario === 'real-proof' ? noSecond : emptyYes;
-  same(payload, { ...basic, address: expectedAddress, secondAssociate: expectedSecond, children: scenario === 'apartment' ? [{ birthDate: '2010-01-02' }, { birthDate: '2012-02-29' }] : [], comments: comment, members: scenario === 'validation-rejected' ? [{ name: 'Familiar Sintético', relationship: 'Titular', birthDate: '' }] : [] }, 'Cuerpo v2 completo y exacto; sin nombres inventados');
+  same(payload, { ...basic, address: expectedAddress, secondAssociate: expectedSecond, children: scenario === 'apartment' ? [{ name: 'Lucía', birthDate: '2010-01-02' }, { name: 'Mario', birthDate: '2012-02-29' }] : [], comments: comment, members: scenario === 'validation-rejected' ? [{ name: 'Familiar Sintético', relationship: 'Titular', birthDate: '' }] : [] }, 'Cuerpo v2 completo y exacto; sin nombres inventados');
   if (scenario === 'apartment') {
     await finishRegister(json({ ok: true, registrationVersion: 2, user: { id: 11, familyId: 21, role: 'member' }, family: { id: 21 } }, 201));
     success(); noUnexpectedPaths(['/api/public/config', '/api/auth/register/v2']);

@@ -32,7 +32,7 @@ test('el estado inicial es independiente y exige una decisión explícita', () =
   const first = createEmptyRegistrationHousehold();
   const second = createEmptyRegistrationHousehold();
   assert.deepEqual(first, { secondAssociate: { enabled: null, name: '', surname: '', phone: '', email: '', birthDate: '' }, children: [], comments: '' });
-  first.children.push({ birthDate: '' });
+  first.children.push({ name: '', birthDate: '' });
   first.secondAssociate.name = 'Ejemplo';
   assert.deepEqual(second.children, []);
   assert.equal(second.secondAssociate.name, '');
@@ -55,9 +55,9 @@ test('fechas civiles opcionales, reales, desde 1000 y no posteriores al límite'
   value.secondAssociate.birthDate = '1900-02-29';
   assert.match(validateRegistrationHousehold(value, max), /segundo asociado.*real/);
   value.secondAssociate.birthDate = '';
-  value.children = [{ birthDate: '2026-11-25' }];
+  value.children = [{ name: '', birthDate: '2026-11-25' }];
   assert.match(validateRegistrationHousehold(value, max), /hijo o hija 1.*real/);
-  value.children = [{ birthDate: '' }, { birthDate: '2000-02-29' }];
+  value.children = [{ name: '', birthDate: '' }, { name: 'Lucía', birthDate: '2000-02-29' }];
   assert.equal(validateRegistrationHousehold(value, max), null);
   assert.match(validateRegistrationHousehold(value, '2024-02-30'), /fecha actual/);
 });
@@ -68,10 +68,10 @@ test('se rechazan datos ocultos, exceso de hijos y comentarios fuera del límite
   value.secondAssociate.name = 'No debe enviarse';
   assert.match(validateRegistrationHousehold(value, max), /No pueden enviarse/);
   value.secondAssociate.name = '';
-  value.children = Array.from({ length: 5 }, () => ({ birthDate: '' }));
+  value.children = Array.from({ length: 5 }, () => ({ name: '', birthDate: '' }));
   value.comments = 'x'.repeat(2000);
   assert.equal(validateRegistrationHousehold(value, max), null);
-  value.children.push({ birthDate: '' });
+  value.children.push({ name: '', birthDate: '' });
   assert.match(validateRegistrationHousehold(value, max), /entre 0 y 5/);
   value.children.pop();
   value.comments += 'x';
@@ -95,6 +95,17 @@ test('los datos opcionales del segundo asociado se comprueban cuando se facilita
   assert.equal(validateRegistrationHousehold(value, max), null);
 });
 
+test('los nombres de hijos son opcionales y se validan cuando se facilitan', () => {
+  const value = createEmptyRegistrationHousehold();
+  value.secondAssociate.enabled = false;
+  value.children = [{ name: '', birthDate: '' }];
+  assert.equal(validateRegistrationHousehold(value, max), null);
+  value.children[0].name = 'x'.repeat(161);
+  assert.match(validateRegistrationHousehold(value, max), /nombre del hijo o hija 1/);
+  value.children[0].name = 'Nombre\u0085';
+  assert.match(validateRegistrationHousehold(value, max), /nombre del hijo o hija 1/);
+});
+
 test('renderiza controles accesibles, opcionales y límites sin duplicar personas', () => {
   let html = render();
   const radios = [...html.matchAll(/<input[^>]*type="radio"[^>]*>/g)].map(m => m[0]);
@@ -109,11 +120,13 @@ test('renderiza controles accesibles, opcionales y límites sin duplicar persona
   assert.match(html, /No incluyas datos sensibles/);
   const value = createEmptyRegistrationHousehold();
   value.secondAssociate.enabled = true;
-  value.children = [{ birthDate: '' }, { birthDate: '2000-02-29' }];
+  value.children = [{ name: '', birthDate: '' }, { name: 'Lucía', birthDate: '2000-02-29' }];
   html = render(value);
   const dates = [...html.matchAll(/<input[^>]*type="date"[^>]*>/g)].map(m => m[0]);
   assert.equal(dates.length, 3);
   assert.ok(dates.every(input => input.includes('min="1000-01-01"') && input.includes(`max="${max}"`) && !input.includes('required')));
+  assert.match(html, /Nombre del hijo o hija 2/);
+  assert.match(html, /value="Lucía"/);
   assert.match(html, /Fecha de nacimiento del hijo o hija 2/);
   assert.match(html, /value="2000-02-29"/);
   assert.match(html, /type="tel"/);
