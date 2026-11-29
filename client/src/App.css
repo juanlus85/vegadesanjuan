@@ -196,6 +196,14 @@ h2 em { color: #008f7b; }
 .proof-field { padding: 14px; background: #f4f8f5; }
 .proof-field input[type='file'] { margin-top: 8px; max-width: 100%; }
 .proof-field > p { margin-bottom: 0; }
+.transfer-details { margin-bottom: 18px; }
+.transfer-details h3 { margin: 0 0 8px; color: #1d4e50; font-size: 14px; }
+.transfer-details p, .transfer-details dl { color: #456b60; font-size: 12px; line-height: 1.6; }
+.transfer-details p { margin: 0 0 12px; }
+.transfer-details dl { margin: 0; }
+.transfer-details dl > div + div { margin-top: 8px; }
+.transfer-details dt { color: #234e51; font-weight: 700; }
+.transfer-details dd { margin: 0; overflow-wrap: anywhere; }
 .privacy-box { background: #f4f8f5; padding: 17px; }
 .privacy-box p { margin: 0 0 14px; color: #617d74; font-size: 11px; line-height: 1.6; }
 .privacy-box a { color: #087666; overflow-wrap: anywhere; }

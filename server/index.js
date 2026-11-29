@@ -3,17 +3,20 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import db from './lib/db.js';
-import { createSessionMiddleware, checkOrigin } from './lib/auth.js';
+import { installTransferProofBodyPolicy } from './lib/body-policy.js';
+import { createSessionMiddleware, checkOrigin, requireUser, requireAdmin } from './lib/auth.js';
 import { startAnnualScheduler } from './lib/annual.js';
 import coreRouter from './routes/core.js';
 import eventsRouter from './routes/events.js';
 import stripeRouter, { webhookHandler } from './routes/stripe.js';
-import transferProofRouter, { validateUploadsDirectory } from './routes/transfer-proofs.js';
+import transferProofRouter, { validateProofStorage } from './routes/transfer-proofs.js';
+import { createManualStripeIntentRouter } from './routes/manual-stripe-intents.js';
+import { createAdminManualStripeRouter } from './routes/admin-manual-stripe.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 // Rechazar el arranque antes de crear sesiones o escuchar si falta el almacén privado.
-await validateUploadsDirectory();
+await validateProofStorage();
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -27,6 +30,8 @@ app.use((req, res, next) => {
 
 // Stripe signatures require the original request body, before JSON parsing and sessions.
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb' }), webhookHandler);
+// Reject non-binary proof uploads before any global body parser reads them.
+installTransferProofBodyPolicy(app);
 app.use(express.json({ limit: '128kb' }));
 
 app.get('/api/health', async (_req, res) => {
@@ -35,6 +40,120 @@ app.get('/api/health', async (_req, res) => {
 });
 app.use('/api', createSessionMiddleware());
 app.use('/api', checkOrigin);
+
+// La petición explícita habilita el modo provisional; se puede deshabilitar
+// operativamente sin tocar el checkout antiguo (que mantiene su propio bloqueo).
+const manualStripeEnabled = process.env.STRIPE_MANUAL_ENABLED !== 'false';
+const manualTables = {
+  families: 'id,status,stripe_subscription_id',
+  users: 'id,family_id,role,active,name',
+  charges: 'id,family_id,kind,year,status,amount_cents,due_date,paid_at,paid_reference,marked_by',
+  subscription_attempts: 'id,family_id,stripe_subscription_id',
+  stripe_manual_intents: 'id,reference,family_id,user_id,charge_id,mode,state,consent_version,consent_text,consented_at_utc,stripe_payment_intent_id,stripe_subscription_id,created_at_utc,reconciled_at_utc',
+  payments: 'id,family_id,charge_id,amount_cents,provider,status,stripe_payment_intent_id,reference,paid_at',
+  audit_log: 'id,user_id,action,entity_type,entity_id,details',
+};
+const manualUniqueIndexes = {
+  families: [['stripe_subscription_id']],
+  users: [['id']],
+  charges: [['id'], ['family_id', 'year']],
+  subscription_attempts: [['family_id'], ['stripe_subscription_id']],
+  stripe_manual_intents: [['id'], ['reference'], ['charge_id'], ['stripe_payment_intent_id'], ['stripe_subscription_id']],
+  payments: [['id'], ['stripe_payment_intent_id']],
+  audit_log: [['id']],
+};
+let manualSchemaBusy = false;
+// Solo el gate puede emitir esta señal: el router de intenciones no ha sido
+// invocado y esta petición no ha escrito ninguna intención ni pago. No usarla
+// para errores del handler, rollback incierto o un COMMIT potencial.
+function rejectManualGate(req, res, error) {
+  const requestId = req.get('X-Manual-Request-Id');
+  const userHeader = req.get('X-Expected-User-Id');
+  const familyHeader = req.get('X-Expected-Family-Id');
+  const validId = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+  const { userId, familyId, role } = req.session || {};
+  const chargeId = req.body?.chargeId;
+  const mode = req.body?.mode;
+  if (req.method === 'POST' && req.baseUrl === '/api/member/stripe-manual' && req.path === '/intents/v2' &&
+      role === 'member' && validId(userHeader) && validId(familyHeader) &&
+      userId === Number(userHeader) && familyId === Number(familyHeader) &&
+      Number.isSafeInteger(chargeId) && chargeId > 0 && ['payment', 'subscription'].includes(mode) &&
+      typeof requestId === 'string' && /^[a-f0-9]{32}$/.test(requestId)) {
+    return res.status(503).json({ ok: false, code: 'STRIPE_MANUAL_GATE_NO_WRITE', requestId,
+      identity: { userId, familyId }, chargeId, mode, error });
+  }
+  return res.status(503).json({ ok: false, error });
+}
+async function manualSchemaGate(req, res, next) {
+  res.set('Cache-Control', 'private, no-store');
+  if (!manualStripeEnabled) return rejectManualGate(req, res, 'El modo provisional de Stripe está deshabilitado.');
+  if (req.method === 'POST' && req.baseUrl === '/api/admin/stripe-manual') {
+    const year = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Madrid', year: 'numeric' }).format(new Date()));
+    if (!Number.isInteger(year) || year < 2027) return res.status(409).json({ ok: false, error: '2026 está exento; la conciliación de cuotas anuales comienza en 2027.' });
+  }
+  // Una conexión conserva los bloqueos de metadatos hasta que termine el
+  // handler; limitar a una por proceso evita agotar el pool con verificaciones.
+  if (manualSchemaBusy) return rejectManualGate(req, res, 'La revisión de Stripe está ocupada. Consulta el estado antes de repetir cualquier operación.');
+  manualSchemaBusy = true;
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    for (const [table, columns] of Object.entries(manualTables)) {
+      // Nombres constantes, nunca procedentes de la solicitud. LIMIT 0 toma
+      // MDL sin bloquear filas, incluso cuando la tabla está vacía.
+      await conn.execute(`SELECT ${columns} FROM ${table} LIMIT 0`);
+    }
+    const [tables] = await conn.execute("SELECT TABLE_NAME, TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('families','users','charges','subscription_attempts','stripe_manual_intents','payments','audit_log')");
+    for (const name of Object.keys(manualTables)) {
+      const found = tables.filter(row => row.TABLE_NAME === name);
+      if (found.length !== 1 || found[0].TABLE_TYPE !== 'BASE TABLE' || String(found[0].ENGINE).toLowerCase() !== 'innodb') throw new Error('esquema incompatible');
+    }
+    const [indexes] = await conn.execute("SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, SUB_PART FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('families','users','charges','subscription_attempts','stripe_manual_intents','payments','audit_log') ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX");
+    for (const [table, required] of Object.entries(manualUniqueIndexes)) {
+      const groups = new Map();
+      for (const row of indexes.filter(item => item.TABLE_NAME === table)) {
+        if (!groups.has(row.INDEX_NAME)) groups.set(row.INDEX_NAME, []);
+        groups.get(row.INDEX_NAME).push(row);
+      }
+      for (const columns of required) {
+        if (![...groups.values()].some(rows => rows.length === columns.length && rows.every((row, i) =>
+          row.COLUMN_NAME === columns[i] && Number(row.SEQ_IN_INDEX) === i + 1 && Number(row.NON_UNIQUE) === 0 && row.SUB_PART == null))) throw new Error('índice incompatible');
+      }
+    }
+    const [columns] = await conn.execute("SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND ((TABLE_NAME = 'stripe_manual_intents' AND COLUMN_NAME IN ('reference','stripe_payment_intent_id','stripe_subscription_id')) OR (TABLE_NAME IN ('families','payments','subscription_attempts') AND COLUMN_NAME = 'stripe_subscription_id') OR (TABLE_NAME = 'payments' AND COLUMN_NAME = 'stripe_payment_intent_id'))");
+    for (const [table, column, collation] of [
+      ['stripe_manual_intents', 'reference', 'ascii_bin'], ['stripe_manual_intents', 'stripe_payment_intent_id', 'utf8mb4_bin'],
+      ['stripe_manual_intents', 'stripe_subscription_id', 'utf8mb4_bin'], ['families', 'stripe_subscription_id', 'utf8mb4_bin'],
+      ['subscription_attempts', 'stripe_subscription_id', 'utf8mb4_bin'], ['payments', 'stripe_payment_intent_id', 'utf8mb4_bin'],
+    ]) {
+      const found = columns.filter(row => row.TABLE_NAME === table && row.COLUMN_NAME === column);
+      if (found.length !== 1 || found[0].COLLATION_NAME !== collation) throw new Error('collation incompatible');
+    }
+  } catch {
+    if (conn) { try { await conn.rollback(); conn.release(); } catch { try { conn.destroy(); } catch {} } }
+    manualSchemaBusy = false;
+    return res.status(503).json({ ok: false, error: 'Stripe provisional no disponible: administración debe comprobar las tablas e índices necesarios. No se ha preparado ningún pago.' });
+  }
+  // No liberar en close: el handler puede seguir ejecutándose después de que el
+  // navegador desconecte. res.end también se invoca al responder en ese caso.
+  const end = res.end;
+  let ending = false;
+  res.end = function (...args) {
+    if (ending) return this;
+    ending = true;
+    void (async () => {
+      try { await conn.rollback(); conn.release(); }
+      catch { try { conn.destroy(); } catch {} }
+      finally { manualSchemaBusy = false; end.apply(res, args); }
+    })();
+    return this;
+  };
+  return next();
+}
+app.use('/api/member/stripe-manual', requireUser, manualSchemaGate);
+app.use('/api/admin/stripe-manual', requireAdmin, manualSchemaGate);
+app.use('/api', createManualStripeIntentRouter({ enabled: manualStripeEnabled }), createAdminManualStripeRouter({ enabled: manualStripeEnabled }));
 app.use('/api', coreRouter, eventsRouter, stripeRouter, transferProofRouter);
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'Ruta no encontrada.' }));
 app.use((error, _req, res, _next) => {
@@ -44,6 +163,11 @@ app.use((error, _req, res, _next) => {
   if (res.headersSent) return;
   if (error?.code === 'ER_DUP_ENTRY') return res.status(409).json({ ok: false, error: 'Ya existe un registro con esos datos.' });
   if (error?.code === 'TRANSFER_PROOF_STORAGE') return res.status(503).json({ ok: false, error: error.message });
+  if (error?.code === 'TRANSFER_PROOF_COMMIT_UNKNOWN') {
+    const reference = typeof error.proofId === 'string' && /^[a-f0-9-]{36}$/.test(error.proofId) ? error.proofId : undefined;
+    if (reference) console.error('Justificante pendiente de reconciliar, referencia:', reference);
+    return res.status(503).json({ ok: false, error: 'No se pudo confirmar el justificante. No repitas la subida; consulta con administración.', reference });
+  }
   if (error?.type === 'entity.too.large') return res.status(413).json({ ok: false, error: 'El cuerpo de la solicitud supera el tamaño permitido.' });
   const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
   const message = status < 500 && error instanceof SyntaxError ? 'El JSON de la solicitud no es válido.'

@@ -2,10 +2,12 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { rateLimit } from 'express-rate-limit';
 import { createHash, randomBytes } from 'node:crypto';
+import { domainToASCII } from 'node:url';
 import db from '../lib/db.js';
 import { checkOrigin, requireUser, requireAdmin } from '../lib/auth.js';
 import { madridYear } from '../lib/annual.js';
 import { EDITABLE_SETTINGS, PUBLIC_SETTINGS, getSettings, validateSetting, isEmail, mailConfigured, sendMail, verifySmtp, logSmtpFailure } from '../lib/mail.js';
+import { claimManualBankReference } from './events.js';
 
 const router = Router();
 router.use(checkOrigin);
@@ -71,6 +73,60 @@ function birthDateOf(value, { optional = false, now = new Date() } = {}) {
   }).formatToParts(now).map(part => [part.type, part.value]));
   if (date > `${parts.year}-${parts.month}-${parts.day}`) bad('La fecha de nacimiento no puede estar en el futuro.');
   return date;
+}
+function onlyKeys(value, allowed, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key))) bad(`${label} no es válido.`);
+}
+function optionalV2Text(value, label, max) {
+  if (value === undefined) return '';
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f-\x9f]/.test(value)) bad(`${label} no es válido.`);
+  return text(value, label, max, { required: false });
+}
+function secondPhoneOf(value) {
+  const phone = optionalV2Text(value, 'El teléfono del segundo asociado', 40);
+  if (!phone) return '';
+  const digits = phone.replace(/\D/g, '');
+  if (!/^\+?(?:[0-9]|\([0-9]{1,4}\))[0-9 ().-]*$/.test(phone) || digits.length < 7 || digits.length > 15) bad('El teléfono del segundo asociado no es válido.');
+  let depth = 0;
+  for (const char of phone) {
+    if (char === '(' && ++depth !== 1) bad('El teléfono del segundo asociado no es válido.');
+    if (char === ')' && --depth !== 0) bad('El teléfono del segundo asociado no es válido.');
+  }
+  if (depth || /\(\s*\)/.test(phone)) bad('El teléfono del segundo asociado no es válido.');
+  return phone;
+}
+function secondEmailOf(value) {
+  const raw = optionalV2Text(value, 'El correo del segundo asociado', 254);
+  if (!raw) return '';
+  const email = emailOf(raw), [local, domain] = email.split('@');
+  const asciiDomain = domainToASCII(domain);
+  if (Buffer.byteLength(local, 'utf8') > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..') ||
+      !asciiDomain || asciiDomain.length > 253 || asciiDomain.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) bad('El correo del segundo asociado no es válido.');
+  return email;
+}
+function registrationV2Of(data, members) {
+  onlyKeys(data, ['name', 'email', 'password', 'phone', 'address', 'birthDate', 'paymentPreference', 'privacyAccepted', 'members', 'secondAssociate', 'children', 'comments'], 'El alta');
+  const second = data.secondAssociate;
+  onlyKeys(second, ['enabled', 'name', 'surname', 'phone', 'email', 'birthDate'], 'El segundo asociado');
+  if (typeof second.enabled !== 'boolean') bad('Indica si hay un segundo asociado.');
+  const name = optionalV2Text(second.name, 'El nombre del segundo asociado', 160);
+  const surname = optionalV2Text(second.surname, 'Los apellidos del segundo asociado', 160);
+  // A surname alone is retained in the contact, not substituted for a missing given name.
+  const combinedName = name ? [name, surname].filter(Boolean).join(' ') : '';
+  if (combinedName.length > 160) bad('El nombre completo del segundo asociado no es válido.');
+  const phone = secondPhoneOf(second.phone);
+  const email = secondEmailOf(second.email);
+  const birthDate = birthDateOf(second.birthDate, { optional: true });
+  if (!second.enabled && (name || surname || phone || email || birthDate)) bad('No indiques datos de un segundo asociado cuando has elegido no.');
+  if (!Array.isArray(data.children) || data.children.length > 5) bad('La lista de hijos debe contener entre 0 y 5 elementos.');
+  const children = data.children.map(child => {
+    onlyKeys(child, ['birthDate'], 'Los datos de un hijo');
+    return { birthDate: birthDateOf(child.birthDate, { optional: true }) };
+  });
+  if (1 + members.length + Number(second.enabled) + children.length > 100) bad('La familia no puede tener más de 100 personas.');
+  const comments = data.comments === undefined ? '' : data.comments;
+  if (typeof comments !== 'string' || comments.length > 2000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(comments)) bad('Los comentarios no son válidos.');
+  return { second: { enabled: second.enabled, name, surname, combinedName, phone, email, birthDate }, children, comments };
 }
 const familyRequired = req => {
   if (!req.session.familyId) throw new HttpError(403, 'Tu cuenta no tiene una familia asociada.');
@@ -140,7 +196,9 @@ async function sessionProfile(userId) {
   return { user: { id: Number(u.id), name: u.name, email: u.email, role: u.role, familyId: u.family_id == null ? null : Number(u.family_id) }, family };
 }
 
-router.post('/auth/register', registerLimit, wrap(async (req, res) => {
+// This synchronous scope must remain free of bcrypt, database, session and I/O.
+// Only its own validation errors can prove that registration did not start.
+function registrationInputOf(req, version) {
   const data = body(req);
   if (data.privacyAccepted !== true) bad('Debes aceptar expresamente la política de privacidad.');
   const name = text(data.name, 'El nombre', 160), email = emailOf(data.email), password = passwordOf(data.password);
@@ -151,8 +209,24 @@ router.post('/auth/register', registerLimit, wrap(async (req, res) => {
   if (data.members != null && (!Array.isArray(data.members) || data.members.length > 99)) bad('La lista de familiares no es válida.');
   const members = (data.members || []).map(member => {
     if (!member || typeof member !== 'object' || Array.isArray(member)) bad('Los datos de un familiar no son válidos.');
+    if (version === 2) onlyKeys(member, ['name', 'relationship', 'birthDate'], 'Los datos de un familiar');
     return { name: text(member.name, 'El nombre del familiar', 160), relationship: relationshipOf(member.relationship), birthDate: birthDateOf(member.birthDate, { optional: true }) };
   });
+  const v2 = version === 2 ? registrationV2Of(data, members) : null;
+  return { name, email, password, birthDate, paymentPreference, address, phone, members, v2 };
+}
+
+async function register(req, res, version) {
+  let input;
+  try {
+    input = registrationInputOf(req, version);
+  } catch (error) {
+    if (version === 2 && error instanceof HttpError && error.status === 400) {
+      return res.status(400).json({ ok: false, registrationVersion: 2, registrationRejected: true, error: error.message });
+    }
+    throw error;
+  }
+  const { name, email, password, birthDate, paymentPreference, address, phone, members, v2 } = input;
   const hash = await bcrypt.hash(password, 12);
   const user = await transaction(async conn => {
     const [f] = await conn.execute("INSERT INTO families (address, phone, status, created_at) VALUES (?, ?, 'pending', ?)", [address, phone, madridNow()]);
@@ -160,6 +234,18 @@ router.post('/auth/register', registerLimit, wrap(async (req, res) => {
     const [u] = await conn.execute("INSERT INTO users (family_id, name, email, password_hash, role) VALUES (?, ?, ?, ?, 'member')", [f.insertId, name, email, hash]);
     const [holder] = await conn.execute("INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, 'Titular')", [f.insertId, name]);
     await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [holder.insertId, birthDate]);
+    if (v2) {
+      await conn.execute('INSERT INTO family_registration_details (family_id, second_associate_enabled, comments) VALUES (?, ?, ?)', [f.insertId, v2.second.enabled, v2.comments]);
+      if (v2.second.enabled) {
+        const [second] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [f.insertId, v2.second.combinedName, 'Segundo asociado']);
+        await conn.execute('INSERT INTO member_registration_contacts (member_id, given_name, surname, phone, email) VALUES (?, ?, ?, ?, ?)', [second.insertId, v2.second.name, v2.second.surname, v2.second.phone, v2.second.email]);
+        if (v2.second.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [second.insertId, v2.second.birthDate]);
+      }
+      for (const child of v2.children) {
+        const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [f.insertId, '', 'Hijo/a']);
+        if (child.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, child.birthDate]);
+      }
+    }
     for (const member of members) {
       const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [f.insertId, member.name, member.relationship]);
       if (member.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, member.birthDate]);
@@ -169,8 +255,10 @@ router.post('/auth/register', registerLimit, wrap(async (req, res) => {
     return { id: u.insertId, family_id: f.insertId, role: 'member' };
   });
   await startSession(req, user);
-  return res.status(201).json({ ok: true, ...await sessionProfile(user.id) });
-}));
+  return res.status(201).json({ ok: true, ...(version === 2 ? { registrationVersion: 2 } : {}), ...await sessionProfile(user.id) });
+}
+router.post('/auth/register', registerLimit, wrap((req, res) => register(req, res, 1)));
+router.post('/auth/register/v2', registerLimit, wrap((req, res) => register(req, res, 2)));
 
 router.post('/auth/login', loginLimit, wrap(async (req, res) => {
   const data = body(req), email = emailOf(data.email);
@@ -290,13 +378,88 @@ router.post('/contact', contactLimit, wrap(async (req, res) => {
     : 'El servidor SMTP rechazó a todos los destinatarios; no se ha enviado el mensaje.' });
 }));
 
-router.get('/member/summary', requireUser, wrap(async (req, res) => {
+const privateNoStore = (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
+const sessionChanged = () => new HttpError(409, 'Tu sesión, cuenta o familia ha cambiado; recarga la página o inicia sesión de nuevo.');
+// These headers are preconditions, never authorization or a source for the family lookup.
+function expectedIdentity(req) {
+  const userId = idOf(req.get('X-Expected-User-Id'));
+  const familyId = idOf(req.get('X-Expected-Family-Id'));
+  if (userId !== Number(req.session.userId) || familyId !== Number(req.session.familyId)) throw sessionChanged();
+  return { userId, familyId };
+}
+// Pending registrations still need access to their own data; inactive families do not.
+const availableFamily = family => family && ['pending', 'active'].includes(family.status);
+const unavailableFamily = () => new HttpError(409, 'La familia no está disponible; actualiza la página.');
+async function lockAvailableLegacyFamily(conn, familyId) {
+  // Preserve the legacy row lock, then read status while that lock is held.
+  const [families] = await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
+  if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
+  const [current] = await conn.execute('SELECT id, address, phone, status, payment_method, created_at, updated_at FROM families WHERE id = ? FOR UPDATE', [familyId]);
+  if (!availableFamily(current[0])) throw unavailableFamily();
+}
+// Caller already holds the session family's row lock: family → account → member.
+async function checkLockedIdentity(conn, req, identity) {
+  const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [req.session.userId]);
+  const account = accounts[0];
+  if (!account || !account.active || Number(account.id) !== identity.userId || account.family_id == null ||
+      Number(account.family_id) !== identity.familyId || account.role !== req.session.role ||
+      Number(req.session.userId) !== identity.userId || Number(req.session.familyId) !== identity.familyId) throw sessionChanged();
+}
+async function readRegistrationDetails(executor, familyId) {
+  const [details] = await executor.execute('SELECT second_associate_enabled, comments FROM family_registration_details WHERE family_id = ?', [familyId]);
+  if (!details.length) return { registrationVersion: null, comments: null, secondAssociate: null };
+  const enabled = Boolean(details[0].second_associate_enabled);
+  if (!enabled) return { registrationVersion: 2, comments: details[0].comments, secondAssociate: { enabled: false, memberId: null, name: '', surname: '', phone: '', email: '', birthDate: null } };
+  const [contacts] = await executor.execute(`SELECT fm.id AS member_id, rc.given_name, rc.surname, rc.phone, rc.email,
+    DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date
+    FROM family_members fm JOIN member_registration_contacts rc ON rc.member_id = fm.id
+    LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id
+    WHERE fm.family_id = ? ORDER BY fm.id`, [familyId]);
+  const contact = contacts[0];
+  // The associated member may have been deleted later; do not invent its former details.
+  return { registrationVersion: 2, comments: details[0].comments, secondAssociate: {
+    enabled: true, memberId: contact ? Number(contact.member_id) : null,
+    name: contact?.given_name ?? null, surname: contact?.surname ?? null,
+    phone: contact?.phone ?? null, email: contact?.email ?? null, birthDate: contact?.birth_date ?? null,
+  } };
+}
+router.get('/member/registration-details', privateNoStore, requireUser, wrap(async (req, res) => {
   const familyId = familyRequired(req);
+  const details = await transaction(async conn => {
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
+    if (!availableFamily(families[0])) throw unavailableFamily();
+    const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [req.session.userId]);
+    const account = accounts[0];
+    if (!account || !account.active || Number(account.family_id) !== familyId || account.role !== req.session.role) throw new HttpError(409, 'Tu cuenta o familia ha cambiado; actualiza la página.');
+    return readRegistrationDetails(conn, familyId);
+  });
+  res.json({ ok: true, ...details });
+}));
+
+router.get('/member/registration-details/v2', privateNoStore, requireUser, wrap(async (req, res) => {
+  const familyId = familyRequired(req), identity = expectedIdentity(req);
+  const details = await transaction(async conn => {
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (!availableFamily(families[0])) throw sessionChanged();
+    await checkLockedIdentity(conn, req, identity);
+    return readRegistrationDetails(conn, familyId);
+  });
+  res.json({ ok: true, identity, ...details });
+}));
+
+async function memberSummary(req, res, version) {
+  const familyId = familyRequired(req);
+  const identity = version === 2 ? expectedIdentity(req) : null;
   const summary = await transaction(async conn => {
     const [families] = await conn.execute('SELECT id, address, phone, status, payment_method, created_at, updated_at FROM families WHERE id = ? FOR UPDATE', [familyId]);
-    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
-    const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
-    if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    if (!families.length) throw version === 2 ? sessionChanged() : new HttpError(404, 'No se encontró la familia.');
+    if (!availableFamily(families[0])) throw identity ? sessionChanged() : unavailableFamily();
+    if (identity) await checkLockedIdentity(conn, req, identity);
+    else {
+      const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
+      if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    }
     const [preferences] = await conn.execute('SELECT payment_preference FROM family_payment_preferences WHERE family_id = ?', [familyId]);
     families[0].payment_preference = preferences[0]?.payment_preference ?? null;
     if (families[0].status === 'active') await ensureCurrentAnnualCharge(conn, familyId);
@@ -309,14 +472,39 @@ router.get('/member/summary', requireUser, wrap(async (req, res) => {
     const [historicalStanding] = await conn.execute('SELECT year, status, source, recorded_by AS recordedBy, recorded_at AS recordedAt FROM historical_standing WHERE family_id = ? ORDER BY year DESC', [familyId]);
     return { family: families[0], members, charges, payments, historicalStanding };
   });
-  res.json({ ok: true, ...summary });
+  res.json({ ok: true, ...(identity ? { identity } : {}), ...summary });
+}
+router.get('/member/summary', requireUser, wrap((req, res) => memberSummary(req, res, 1)));
+router.get('/member/summary/v2', privateNoStore, requireUser, wrap((req, res) => memberSummary(req, res, 2)));
+
+// The legacy event list contains family-specific RSVP and booking counts. Do not
+// attach its response to an identity-checked summary without the same contract.
+router.get('/member/events/v2', privateNoStore, requireUser, wrap(async (req, res) => {
+  const familyId = familyRequired(req), identity = expectedIdentity(req);
+  const events = await transaction(async conn => {
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (!availableFamily(families[0])) throw sessionChanged();
+    await checkLockedIdentity(conn, req, identity);
+    const [rows] = await conn.execute(`
+      SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
+        (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
+        COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
+          AND (t.status = 'paid' OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
+      FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
+      WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [familyId, familyId, familyId]);
+    return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
+  });
+  res.json({ ok: true, identity, events });
 }));
 router.put('/member/profile', requireUser, wrap(async (req, res) => {
   const data = body(req), familyId = familyRequired(req);
   const name = text(data.name, 'El nombre', 160), email = emailOf(data.email);
   const phone = text(data.phone ?? '', 'El teléfono', 40, { required: false }), address = text(data.address, 'La dirección', 255);
   await transaction(async conn => {
-    const [user] = await conn.execute('SELECT name FROM users WHERE id = ? AND family_id = ? FOR UPDATE', [req.session.userId, familyId]);
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
+    if (!availableFamily(families[0])) throw unavailableFamily();
+    const [user] = await conn.execute('SELECT name FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
     if (!user.length) throw new HttpError(404, 'No se encontró la cuenta.');
     await conn.execute('UPDATE users SET name = ?, email = ? WHERE id = ?', [name, email, req.session.userId]);
     await conn.execute('UPDATE families SET phone = ?, address = ? WHERE id = ?', [phone, address, familyId]);
@@ -326,15 +514,42 @@ router.put('/member/profile', requireUser, wrap(async (req, res) => {
   });
   res.json({ ok: true, ...await sessionProfile(req.session.userId) });
 }));
-router.post('/member/members', requireUser, wrap(async (req, res) => {
+router.put('/member/profile/v2', privateNoStore, requireUser, wrap(async (req, res) => {
+  const familyId = familyRequired(req), identity = expectedIdentity(req), data = body(req);
+  const name = text(data.name, 'El nombre', 160), email = emailOf(data.email);
+  const phone = text(data.phone ?? '', 'El teléfono', 40, { required: false }), address = text(data.address, 'La dirección', 255);
+  const user = await transaction(async conn => {
+    // Match linking and other member mutations: family → account → member.
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+    if (!availableFamily(families[0])) throw sessionChanged();
+    await checkLockedIdentity(conn, req, identity);
+    const [previous] = await conn.execute('SELECT name FROM users WHERE id = ? AND family_id = ? FOR UPDATE', [req.session.userId, familyId]);
+    if (!previous.length) throw sessionChanged();
+    await conn.execute('UPDATE users SET name = ?, email = ? WHERE id = ?', [name, email, req.session.userId]);
+    await conn.execute('UPDATE families SET phone = ?, address = ? WHERE id = ?', [phone, address, familyId]);
+    await conn.execute("UPDATE family_members SET name = ? WHERE family_id = ? AND relationship = 'Titular' AND name = ?", [name, familyId, previous[0].name]);
+    await audit(conn, req.session.userId, 'profile_update', 'family', familyId);
+    // Construct the response inside the same locked transaction; no later
+    // sessionProfile lookup can accidentally attach another family's data.
+    return { id: Number(req.session.userId), name, email, role: req.session.role, familyId };
+  });
+  res.json({ ok: true, identity, user });
+}));
+router.post(['/member/members', '/member/members/v2'], requireUser, wrap(async (req, res) => {
   const familyId = familyRequired(req), data = body(req);
+  const identity = req.path.endsWith('/v2') ? expectedIdentity(req) : null;
   const name = text(data.name, 'El nombre', 160), relationship = relationshipOf(data.relationship);
   const birthDate = birthDateOf(data.birthDate, { optional: true });
   const member = await transaction(async conn => {
-    const [family] = await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
-    if (!family.length) throw new HttpError(404, 'No se encontró la familia.');
-    const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
-    if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    if (identity) {
+      const [family] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+      if (!availableFamily(family[0])) throw sessionChanged();
+      await checkLockedIdentity(conn, req, identity);
+    } else {
+      await lockAvailableLegacyFamily(conn, familyId);
+      const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
+      if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    }
     const [count] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [familyId]);
     if (Number(count[0].n) >= 100) throw new HttpError(409, 'La familia ya ha alcanzado el máximo de personas.');
     const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [familyId, name, relationship]);
@@ -342,35 +557,48 @@ router.post('/member/members', requireUser, wrap(async (req, res) => {
     await audit(conn, req.session.userId, 'member_add', 'family_member', insert.insertId, { familyId });
     return { id: insert.insertId, family_id: familyId, name, relationship, birth_date: birthDate };
   });
-  res.status(201).json({ ok: true, member });
+  res.status(201).json({ ok: true, ...(identity ? { identity } : {}), member });
 }));
-router.put('/member/members/:id/birth-date', requireUser, wrap(async (req, res) => {
+router.put(['/member/members/:id/birth-date', '/member/members/:id/birth-date/v2'], requireUser, wrap(async (req, res) => {
   const familyId = familyRequired(req), memberId = idOf(req.params.id), data = body(req);
+  const identity = req.path.endsWith('/v2') ? expectedIdentity(req) : null;
   if (Object.keys(data).length !== 1 || !Object.hasOwn(data, 'birthDate')) bad('Indica únicamente la fecha de nacimiento o null.');
   const birthDate = data.birthDate === null ? null : birthDateOf(data.birthDate);
   await transaction(async conn => {
-    const [families] = await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
-    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
-    const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
-    if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    if (identity) {
+      const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+      if (!availableFamily(families[0])) throw sessionChanged();
+      await checkLockedIdentity(conn, req, identity);
+    } else {
+      await lockAvailableLegacyFamily(conn, familyId);
+      const [accounts] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [req.session.userId, familyId]);
+      if (!accounts.length) throw new HttpError(409, 'La familia de tu cuenta ha cambiado; actualiza la página.');
+    }
     const [members] = await conn.execute('SELECT id FROM family_members WHERE id = ? AND family_id = ? FOR UPDATE', [memberId, familyId]);
     if (!members.length) throw new HttpError(404, 'No se encontró ese familiar.');
     if (birthDate === null) await conn.execute('DELETE FROM member_birth_dates WHERE member_id = ?', [memberId]);
     else await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?) ON DUPLICATE KEY UPDATE birth_date = VALUES(birth_date)', [memberId, birthDate]);
     await audit(conn, req.session.userId, 'member_birth_date_update', 'family_member', memberId, { familyId });
   });
-  res.json({ ok: true });
+  res.json({ ok: true, ...(identity ? { identity } : {}) });
 }));
-router.delete('/member/members/:id', requireUser, wrap(async (req, res) => {
+router.delete(['/member/members/:id', '/member/members/:id/v2'], requireUser, wrap(async (req, res) => {
   const familyId = familyRequired(req), memberId = idOf(req.params.id);
+  const identity = req.path.endsWith('/v2') ? expectedIdentity(req) : null;
   await transaction(async conn => {
-    const [families] = await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
-    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
     // Keep the family → account → member lock order used by linking and other member operations.
-    const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [req.session.userId]);
-    const account = accounts[0];
-    if (!account || !account.active || account.role !== 'member' || Number(account.family_id) !== familyId) {
-      throw new HttpError(409, 'Tu cuenta o familia ha cambiado; actualiza la página.');
+    if (identity) {
+      const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [familyId]);
+      if (!availableFamily(families[0])) throw sessionChanged();
+      await checkLockedIdentity(conn, req, identity);
+      if (req.session.role !== 'member') throw sessionChanged();
+    } else {
+      await lockAvailableLegacyFamily(conn, familyId);
+      const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [req.session.userId]);
+      const account = accounts[0];
+      if (!account || !account.active || account.role !== 'member' || Number(account.family_id) !== familyId) {
+        throw new HttpError(409, 'Tu cuenta o familia ha cambiado; actualiza la página.');
+      }
     }
     const [members] = await conn.execute('SELECT id, relationship FROM family_members WHERE id = ? AND family_id = ? FOR UPDATE', [memberId, familyId]);
     if (!members.length) throw new HttpError(404, 'No se encontró ese familiar.');
@@ -384,7 +612,7 @@ router.delete('/member/members/:id', requireUser, wrap(async (req, res) => {
     await conn.execute('DELETE FROM family_members WHERE id = ? AND family_id = ?', [memberId, familyId]);
     await audit(conn, req.session.userId, 'member_remove', 'family_member', memberId, { familyId });
   });
-  res.json({ ok: true });
+  res.json({ ok: true, ...(identity ? { identity } : {}) });
 }));
 
 router.get('/admin/overview', requireAdmin, wrap(async (_req, res) => {
@@ -421,6 +649,12 @@ router.get('/admin/families/:id/members', requireAdmin, wrap(async (req, res) =>
     WHERE fm.family_id = ? ORDER BY fm.id`, [familyId]);
   res.set('Cache-Control', 'private, no-store');
   res.json({ ok: true, members });
+}));
+router.get('/admin/families/:id/registration-details', privateNoStore, requireAdmin, wrap(async (req, res) => {
+  const familyId = idOf(req.params.id);
+  const [families] = await db.execute('SELECT id FROM families WHERE id = ?', [familyId]);
+  if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
+  res.json({ ok: true, ...await readRegistrationDetails(db, familyId) });
 }));
 router.get('/admin/link-candidates', requireAdmin, wrap(async (_req, res) => {
   const [candidates] = await db.execute(`SELECT u.id AS userId, u.name AS userName, u.email, f.id AS familyId, f.address
@@ -505,6 +739,120 @@ router.post('/admin/families', requireAdmin, wrap(async (req, res) => {
   });
   res.status(201).json({ ok: true, id });
 }));
+
+// The expected id is a precondition, not authentication. requireAdmin remains
+// authoritative and the account is checked again under lock before any write.
+function expectedAdmin(req) {
+  const userId = idOf(req.get('X-Expected-User-Id'));
+  if (userId !== Number(req.session.userId) || req.session.role !== 'admin') throw sessionChanged();
+  return userId;
+}
+async function lockAdmin(conn, req, userId) {
+  const [rows] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [userId]);
+  const account = rows[0];
+  if (!account || !account.active || account.role !== 'admin' || Number(account.id) !== userId ||
+      Number(req.session.userId) !== userId || req.session.role !== 'admin') throw sessionChanged();
+}
+function adminFamilyV2Input(req) {
+  const data = body(req);
+  onlyKeys(data, ['name', 'contactEmail', 'phone', 'address', 'birthDate', 'paymentPreference', 'members', 'secondAssociate', 'children', 'comments'], 'El alta administrativa');
+  const name = text(data.name, 'El nombre', 160), contactEmail = emailOf(data.contactEmail);
+  const birthDate = birthDateOf(data.birthDate);
+  const address = text(data.address, 'La dirección', 255);
+  let phone;
+  try { phone = secondPhoneOf(data.phone ?? ''); }
+  catch (error) {
+    if (error instanceof HttpError && error.status === 400) bad('El teléfono no es válido.');
+    throw error;
+  }
+  const paymentPreference = data.paymentPreference === undefined ? 'manual' : data.paymentPreference;
+  if (!['manual', 'single_card', 'subscription'].includes(paymentPreference)) bad('La preferencia de pago no es válida.');
+  if (data.members != null && (!Array.isArray(data.members) || data.members.length > 99)) bad('La lista de familiares no es válida.');
+  const members = (data.members || []).map(member => {
+    onlyKeys(member, ['name', 'relationship', 'birthDate'], 'Los datos de un familiar');
+    return { name: text(member.name, 'El nombre del familiar', 160), relationship: relationshipOf(member.relationship), birthDate: birthDateOf(member.birthDate, { optional: true }) };
+  });
+  // Reuse exactly the public v2 household validation without accepting account
+  // credentials or a purported privacy acceptance in this endpoint.
+  const v2 = registrationV2Of({ name, email: contactEmail, phone, address, birthDate, paymentPreference,
+    members: data.members, secondAssociate: data.secondAssociate, children: data.children, comments: data.comments }, members);
+  return { name, contactEmail, phone, address, birthDate, paymentPreference, members, v2 };
+}
+// A failed COMMIT or rollback is not proof of absence. Never return an
+// uncertain connection to the pool and never retry any mutation automatically.
+async function adminFamilyTransaction(fn) {
+  const conn = await db.getConnection();
+  let begun = false, committing = false, discard = false;
+  try {
+    await conn.beginTransaction(); begun = true;
+    const result = await fn(conn);
+    committing = true; await conn.commit();
+    return result;
+  } catch (error) {
+    if (!begun || committing) {
+      discard = true;
+      try { conn.destroy(); } catch {}
+      if (committing) throw new HttpError(503, 'El resultado del alta es incierto. Comprueba la lista antes de volver a registrar.');
+      throw error;
+    }
+    try { await conn.rollback(); }
+    catch {
+      discard = true;
+      try { conn.destroy(); } catch {}
+      throw new HttpError(503, 'No se pudo confirmar la reversión. Comprueba la lista antes de volver a registrar.');
+    }
+    throw error;
+  } finally {
+    if (!discard) { try { conn.release(); } catch { try { conn.destroy(); } catch {} } }
+  }
+}
+router.post('/admin/families/v2', privateNoStore, requireAdmin, wrap(async (req, res) => {
+  const userId = expectedAdmin(req);
+  let input;
+  try { input = adminFamilyV2Input(req); }
+  catch (error) {
+    // Only validation before acquiring a connection establishes non-creation.
+    if (error instanceof HttpError && error.status === 400) return res.status(400).json({ ok: false, familyCreateVersion: 2, familyCreateRejected: true, error: error.message });
+    throw error;
+  }
+  const { name, contactEmail, phone, address, birthDate, paymentPreference, members, v2 } = input;
+  const id = await adminFamilyTransaction(async conn => {
+    await lockAdmin(conn, req, userId);
+    const [family] = await conn.execute("INSERT INTO families (address, phone, status, created_at) VALUES (?, ?, 'pending', ?)", [address, phone, madridNow()]);
+    await conn.execute('INSERT INTO admin_family_contacts (family_id, contact_email) VALUES (?, ?)', [family.insertId, contactEmail]);
+    await conn.execute('INSERT INTO family_payment_preferences (family_id, payment_preference) VALUES (?, ?)', [family.insertId, paymentPreference]);
+    const [holder] = await conn.execute("INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, 'Titular')", [family.insertId, name]);
+    await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [holder.insertId, birthDate]);
+    await conn.execute('INSERT INTO family_registration_details (family_id, second_associate_enabled, comments) VALUES (?, ?, ?)', [family.insertId, v2.second.enabled, v2.comments]);
+    if (v2.second.enabled) {
+      const [second] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [family.insertId, v2.second.combinedName, 'Segundo asociado']);
+      await conn.execute('INSERT INTO member_registration_contacts (member_id, given_name, surname, phone, email) VALUES (?, ?, ?, ?, ?)', [second.insertId, v2.second.name, v2.second.surname, v2.second.phone, v2.second.email]);
+      if (v2.second.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [second.insertId, v2.second.birthDate]);
+    }
+    for (const child of v2.children) {
+      const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [family.insertId, '', 'Hijo/a']);
+      if (child.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, child.birthDate]);
+    }
+    for (const member of members) {
+      const [insert] = await conn.execute('INSERT INTO family_members (family_id, name, relationship) VALUES (?, ?, ?)', [family.insertId, member.name, member.relationship]);
+      if (member.birthDate !== null) await conn.execute('INSERT INTO member_birth_dates (member_id, birth_date) VALUES (?, ?)', [insert.insertId, member.birthDate]);
+    }
+    await audit(conn, userId, 'admin_family_create_v2', 'family', family.insertId);
+    return family.insertId;
+  });
+  res.status(201).json({ ok: true, familyCreateVersion: 2, id, identity: { userId } });
+}));
+router.get('/admin/families/:id/admin-contact/v2', privateNoStore, requireAdmin, wrap(async (req, res) => {
+  const userId = expectedAdmin(req), familyId = idOf(req.params.id);
+  const contactEmail = await transaction(async conn => {
+    await lockAdmin(conn, req, userId);
+    const [families] = await conn.execute('SELECT id FROM families WHERE id = ?', [familyId]);
+    if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
+    const [rows] = await conn.execute('SELECT contact_email FROM admin_family_contacts WHERE family_id = ?', [familyId]);
+    return rows.length ? rows[0].contact_email : null;
+  });
+  res.json({ ok: true, identity: { userId }, contactEmail });
+}));
 router.patch('/admin/families/:id', requireAdmin, wrap(async (req, res) => {
   const familyId = idOf(req.params.id), data = body(req), allowed = ['status', 'address', 'phone'];
   if (!Object.keys(data).length || Object.keys(data).some(key => !allowed.includes(key))) bad('Datos de familia no válidos.');
@@ -556,48 +904,172 @@ router.post('/admin/charges/extra', requireAdmin, wrap(async (req, res) => {
   });
   res.status(201).json({ ok: true, id });
 }));
+
+// Exclusivo de este registro: no devolver al pool una transacción cuya
+// apertura, rollback o COMMIT no se pudo confirmar, ni reintentar un COMMIT.
+async function markPaidTransaction(fn) {
+  const conn = await db.getConnection();
+  let begun = false, committing = false, discard = false;
+  try {
+    await conn.beginTransaction();
+    begun = true;
+    const result = await fn(conn);
+    committing = true;
+    await conn.commit();
+    return result;
+  } catch (error) {
+    if (!begun || committing) {
+      discard = true;
+      try { conn.destroy(); } catch { /* No devolverla al pool. */ }
+      if (committing) throw new HttpError(503, 'El resultado del registro es incierto. No repitas la operación; consulta con administración.');
+      throw error;
+    }
+    try { await conn.rollback(); }
+    catch {
+      discard = true;
+      try { conn.destroy(); } catch { /* No devolverla al pool. */ }
+      throw new HttpError(503, 'No se pudo confirmar la reversión del registro. No repitas la operación; consulta con administración.');
+    }
+    if (error?.code === 'ER_LOCK_DEADLOCK') throw new HttpError(409, 'La operación entró en conflicto; comprueba los pagos antes de repetir o solicita revisión.');
+    throw error;
+  } finally {
+    if (!discard) {
+      try { conn.release(); } catch { try { conn.destroy(); } catch { /* No reutilizar. */ } }
+    }
+  }
+}
+
+// Solo una lectura directa de esta tabla puede justificar el caso anterior a la
+// migración. No capturar errores de payments/audit: un trigger también puede
+// devolver ER_NO_SUCH_TABLE para una tabla completamente distinta.
+async function lockManualStripeIntents(conn, chargeId, charge) {
+  const [databases] = await conn.execute('SELECT DATABASE() AS schema_name');
+  const schema = databases[0]?.schema_name;
+  if (typeof schema !== 'string' || !schema) throw new Error('No se pudo comprobar el esquema de la base de datos.');
+  let intents;
+  try {
+    [intents] = await conn.execute(`SELECT CAST(id AS CHAR) AS id, CAST(family_id AS CHAR) AS family_id, CAST(charge_id AS CHAR) AS charge_id, mode, state,
+      stripe_payment_intent_id, stripe_subscription_id FROM stripe_manual_intents
+      WHERE charge_id = ? OR (family_id = ? AND ? = 1) FOR UPDATE`,
+    [chargeId, charge.family_id, charge.kind === 'annual' ? 1 : 0]);
+  } catch (error) {
+    // mysql2/MySQL 1146 identifica literalmente esquema y tabla. Un error de
+    // permisos, vista rota, otra tabla, idioma/formato desconocido o sin esos
+    // metadatos falla cerrado; nunca basta con comparar solamente error.code.
+    if (error?.code !== 'ER_NO_SUCH_TABLE' || error.errno !== 1146 || error.sqlState !== '42S02' ||
+        ![`Table '${schema}.stripe_manual_intents' doesn't exist`,
+          `Tabla '${schema}.stripe_manual_intents' no existe`].includes(error.sqlMessage)) throw error;
+    const [objects] = await conn.execute(`SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE
+      FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`, [schema, 'stripe_manual_intents']);
+    // Si apareció durante la comprobación (o es una vista), no continuar con la
+    // vía antigua: abortar y dejar que una petición posterior vuelva a leerla.
+    if (objects.length) throw new Error('El esquema de intentos ha cambiado durante la operación.');
+    // La familia sigue bloqueada hasta COMMIT. Tras crear la tabla, TODO escritor
+    // debe tomar ese mismo bloqueo y comprobar el cargo antes de crear un intento.
+    return;
+  }
+
+  // SELECT ... FOR UPDATE retiene el bloqueo de metadatos hasta COMMIT. La tabla
+  // puede existir pero CREATE TABLE IF NOT EXISTS no garantiza que sea compatible.
+  const [objects] = await conn.execute(`SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE
+    FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`, [schema, 'stripe_manual_intents']);
+  if (objects.length !== 1 || objects[0].TABLE_SCHEMA !== schema || objects[0].TABLE_NAME !== 'stripe_manual_intents' ||
+      objects[0].TABLE_TYPE !== 'BASE TABLE' || String(objects[0].ENGINE).toLowerCase() !== 'innodb') {
+    throw new Error('Tabla de intentos no compatible.');
+  }
+  const [columns] = await conn.execute(`SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+    AND COLUMN_NAME IN ('id','family_id','charge_id','mode','state','stripe_payment_intent_id','stripe_subscription_id')`,
+  [schema, 'stripe_manual_intents']);
+  const expected = {
+    id: [/^bigint(?:\(\d+\))? unsigned$/, 'NO'],
+    family_id: [/^bigint(?:\(\d+\))? unsigned$/, 'NO'],
+    charge_id: [/^bigint(?:\(\d+\))? unsigned$/, 'NO'],
+    mode: [/^enum\('payment','subscription'\)$/, 'NO'],
+    state: [/^enum\('open','reconciled','needs_review','cancelled'\)$/, 'NO'],
+    stripe_payment_intent_id: [/^varchar\(255\)$/, 'YES'],
+    stripe_subscription_id: [/^varchar\(255\)$/, 'YES'],
+  };
+  if (columns.length !== Object.keys(expected).length || columns.some(column => {
+    const rule = expected[column.COLUMN_NAME];
+    return !rule || !rule[0].test(String(column.COLUMN_TYPE).toLowerCase()) || column.IS_NULLABLE !== rule[1];
+  }) || new Set(columns.map(column => column.COLUMN_NAME)).size !== Object.keys(expected).length) {
+    throw new Error('Columnas de intentos no compatibles.');
+  }
+  // Solo se excluyen intenciones de pago único ya conciliadas de otros cargos
+  // de esta familia. No cancela enlaces antiguos ni evita cobros tardíos. Todo
+  // dato contradictorio requiere revisión; comparar BIGINT como texto evita
+  // redondeos y rechazar duplicados preserva la identidad inequívoca de filas.
+  const seenIds = new Set(), seenCharges = new Set(), seenPayments = new Set();
+  const distinctReconciledPayments = charge.kind === 'annual' && intents.every(previous => {
+    if (typeof previous.id !== 'string' || !/^[1-9]\d*$/.test(previous.id) || seenIds.has(previous.id) ||
+        typeof previous.family_id !== 'string' || previous.family_id !== charge.family_id ||
+        typeof previous.charge_id !== 'string' || !/^[1-9]\d*$/.test(previous.charge_id) ||
+        previous.charge_id === String(chargeId) || seenCharges.has(previous.charge_id) ||
+        (previous.stripe_payment_intent_id != null && seenPayments.has(previous.stripe_payment_intent_id)) ||
+        previous.mode !== 'payment' || previous.state !== 'reconciled' || previous.stripe_subscription_id !== null) return false;
+    seenIds.add(previous.id);
+    seenCharges.add(previous.charge_id);
+    if (previous.stripe_payment_intent_id != null) seenPayments.add(previous.stripe_payment_intent_id);
+    return true;
+  });
+  if (intents.length && !distinctReconciledPayments) throw new HttpError(409, 'Hay un intento de tarjeta asociado al cargo o a la cuota anual de la familia; revisa y concilia su situación antes de registrar otro pago.');
+}
+
 router.post('/admin/charges/:id/mark-paid', requireAdmin, wrap(async (req, res) => {
-  const chargeId = idOf(req.params.id), reference = text(body(req).reference, 'La referencia del pago', 255);
-  await transaction(async conn => {
-    const [lookup] = await conn.execute('SELECT family_id FROM charges WHERE id = ?', [chargeId]);
+  const chargeId = idOf(req.params.id), adminId = idOf(req.session.userId), reference = text(body(req).reference, 'La referencia del pago', 255);
+  await markPaidTransaction(async conn => {
+    // BIGINT UNSIGNED puede superar Number.MAX_SAFE_INTEGER: no redondearlo al
+    // elegir la familia que se bloquea ni al comprobar un cambio concurrente.
+    const [lookup] = await conn.execute('SELECT CAST(family_id AS CHAR) AS family_id FROM charges WHERE id = ?', [chargeId]);
     if (!lookup.length) throw new HttpError(404, 'No se encontró el cargo.');
-    // Use the same lock order as Stripe checkout: family, charge, subscription attempts, payments.
+    // Orden común: familia -> cargo -> subscription_attempts -> stripe_manual_intents -> payments.
     const [families] = await conn.execute('SELECT id, stripe_subscription_id FROM families WHERE id = ? FOR UPDATE', [lookup[0].family_id]);
     if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
-    const [rows] = await conn.execute('SELECT id, family_id, kind, status, amount_cents FROM charges WHERE id = ? FOR UPDATE', [chargeId]);
+    const [admins] = await conn.execute('SELECT id, role, active FROM users WHERE id = ? FOR UPDATE', [adminId]);
+    if (!admins[0] || !admins[0].active || Number(admins[0].id) !== adminId || admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== adminId) throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
+    const [rows] = await conn.execute('SELECT id, CAST(family_id AS CHAR) AS family_id, kind, year, status, amount_cents FROM charges WHERE id = ? FOR UPDATE', [chargeId]);
     if (!rows.length) throw new HttpError(404, 'No se encontró el cargo.');
     const charge = rows[0];
-    if (Number(charge.family_id) !== Number(lookup[0].family_id)) throw new HttpError(409, 'La familia del cargo ha cambiado; vuelve a consultar los datos.');
+    if (typeof charge.family_id !== 'string' || !/^\d+$/.test(charge.family_id) || charge.family_id !== lookup[0].family_id) throw new HttpError(409, 'La familia del cargo ha cambiado; vuelve a consultar los datos.');
     if (charge.status !== 'pending' || Number(charge.amount_cents) < 1) throw new HttpError(409, 'El cargo no está pendiente de pago o es una exención.');
-    if (charge.kind === 'annual' && families[0].stripe_subscription_id) throw new HttpError(409, 'Hay una suscripción de tarjeta asociada; concíliala o cancélala antes de registrar otro pago anual.');
+    if (!['annual', 'extra'].includes(charge.kind)) throw new HttpError(409, 'El tipo de cargo debe revisarse antes de registrar el pago.');
+    if (charge.kind === 'annual' && Number(charge.year) === 2026) throw new HttpError(409, 'La cuota anual de 2026 está exenta; el registro requiere revisión.');
+    if (charge.kind === 'annual' && families[0].stripe_subscription_id != null) throw new HttpError(409, 'Hay una suscripción de tarjeta asociada; concíliala o cancélala antes de registrar otro pago anual.');
     if (charge.kind === 'annual') {
       const [subscriptionAttempts] = await conn.execute('SELECT id FROM subscription_attempts WHERE family_id = ? LIMIT 1 FOR UPDATE', [charge.family_id]);
       if (subscriptionAttempts.length) throw new HttpError(409, 'Hay un intento de suscripción asociado a la familia; concílialo antes de registrar otro pago anual.');
     }
+    await lockManualStripeIntents(conn, chargeId, charge);
     const [attempts] = await conn.execute("SELECT id FROM payments WHERE charge_id = ? AND provider = 'stripe' AND status IN ('pending','paid','needs_review') LIMIT 1 FOR UPDATE", [chargeId]);
     if (attempts.length) throw new HttpError(409, 'Hay un pago con tarjeta en curso o pendiente de conciliación; revisa su estado antes de registrar otro pago.');
-    await conn.execute("UPDATE charges SET status = 'paid', paid_at = NOW(), paid_reference = ?, marked_by = ? WHERE id = ?", [reference, req.session.userId, chargeId]);
+    if (!await claimManualBankReference(conn, reference, 'charge', chargeId)) throw new HttpError(409, 'Referencia bancaria no válida o ya imputada; requiere revisión especial, también si una transferencia cubre varios cargos.');
+    await conn.execute("UPDATE charges SET status = 'paid', paid_at = NOW(), paid_reference = ?, marked_by = ? WHERE id = ?", [reference, adminId, chargeId]);
     await conn.execute("INSERT INTO payments (family_id, charge_id, amount_cents, provider, status, reference, paid_at) VALUES (?, ?, ?, 'manual', 'paid', ?, NOW())", [charge.family_id, chargeId, charge.amount_cents, reference]);
-    await audit(conn, req.session.userId, 'manual_payment', 'charge', chargeId, { reference });
+    await audit(conn, adminId, 'manual_payment', 'charge', chargeId, { reference });
   });
-  res.json({ ok: true });
+  res.json({ ok: true, warning: 'Usa el identificador de operación bancaria, no el concepto. Referencias diferentes pueden corresponder a la misma transferencia; compruébalo manualmente.' });
 }));
 // Historical entry requires explicit source data; it never fabricates dates or amounts.
 router.post('/admin/charges/historical', requireAdmin, wrap(async (req, res) => {
-  const data = body(req), familyId = idOf(data.familyId), year = data.year;
+  const data = body(req), familyId = idOf(data.familyId), adminId = idOf(req.session.userId), year = data.year;
   if (!Number.isInteger(year) || year < 1900 || year > 2025) bad('El año histórico debe ser 2025 o anterior.');
   const amount = centsOf(data.amountCents), reference = text(data.reference, 'La referencia o fuente', 255);
   const dueDate = dateOf(data.dueDate, 'La fecha de vencimiento');
   if (Number(dueDate.slice(0, 4)) !== year) bad('La fecha de vencimiento debe corresponder al año histórico.');
   const paidAt = data.paidAt == null || data.paidAt === '' ? null : dateOf(data.paidAt, 'La fecha de pago');
   if (paidAt && paidAt > new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())) bad('La fecha de pago no puede estar en el futuro.');
-  const id = await transaction(async conn => {
+  const id = await markPaidTransaction(async conn => {
     const [families] = await conn.execute('SELECT id FROM families WHERE id = ? FOR UPDATE', [familyId]);
     if (!families.length) throw new HttpError(404, 'No se encontró la familia.');
-    const [result] = await conn.execute("INSERT INTO charges (family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, marked_by) VALUES (?, 'annual', ?, ?, ?, ?, 'paid', ?, ?, ?)", [familyId, year, `Cuota anual ${year} (registro histórico)`, amount, dueDate, paidAt, reference, req.session.userId]);
-    await conn.execute("INSERT INTO payments (family_id, charge_id, amount_cents, provider, status, reference, paid_at) VALUES (?, ?, ?, 'manual', 'paid', ?, ?)", [familyId, result.insertId, amount, reference, paidAt]);
-    await audit(conn, req.session.userId, 'historical_payment_recorded', 'charge', result.insertId, { familyId, year, reference, paidAt });
-    return result.insertId;
+    const [admins] = await conn.execute('SELECT id, role, active FROM users WHERE id = ? FOR UPDATE', [adminId]);
+    if (!admins[0] || !admins[0].active || Number(admins[0].id) !== adminId || admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== adminId) throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
+    const [result] = await conn.execute("INSERT INTO charges (family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, marked_by) VALUES (?, 'annual', ?, ?, ?, ?, 'paid', ?, ?, ?)", [familyId, year, `Cuota anual ${year} (registro histórico)`, amount, dueDate, paidAt, reference, adminId]);
+    const chargeId = idOf(result.insertId);
+    if (!await claimManualBankReference(conn, reference, 'charge', chargeId)) throw new HttpError(409, 'Referencia o fuente ya imputada o no válida; el registro histórico requiere revisión especial.');
+    await conn.execute("INSERT INTO payments (family_id, charge_id, amount_cents, provider, status, reference, paid_at) VALUES (?, ?, ?, 'manual', 'paid', ?, ?)", [familyId, chargeId, amount, reference, paidAt]);
+    await audit(conn, adminId, 'historical_payment_recorded', 'charge', chargeId, { familyId, year, reference, paidAt });
+    return chargeId;
   });
   res.status(201).json({ ok: true, id });
 }));
@@ -661,6 +1133,11 @@ const exports = {
   members: [`SELECT fm.id, fm.family_id, fm.name, fm.relationship, fm.created_at, DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date FROM family_members fm LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id ORDER BY fm.family_id, fm.id`, ['id','family_id','name','relationship','created_at','birth_date']],
   charges: ['SELECT id, family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, marked_by, created_at FROM charges ORDER BY family_id, id', ['id','family_id','kind','year','description','amount_cents','due_date','status','paid_at','paid_reference','marked_by','created_at']],
   payments: ['SELECT id, family_id, charge_id, ticket_order_id, amount_cents, provider, status, reference, paid_at, created_at FROM payments ORDER BY family_id, id', ['id','family_id','charge_id','ticket_order_id','amount_cents','provider','status','reference','paid_at','created_at']],
+  'registration-comments': ['SELECT family_id, comments, second_associate_enabled FROM family_registration_details ORDER BY family_id', ['family_id','comments','second_associate_enabled']],
+  'member-contacts': [`SELECT fm.family_id, rc.member_id, rc.given_name, rc.surname, rc.phone, rc.email
+    FROM member_registration_contacts rc JOIN family_members fm ON fm.id = rc.member_id
+    ORDER BY fm.family_id, rc.member_id`, ['family_id','member_id','given_name','surname','phone','email']],
+  'admin-family-contacts': ['SELECT family_id, contact_email FROM admin_family_contacts ORDER BY family_id', ['family_id','contact_email']],
 };
 function csvCell(value) {
   let str = value == null ? '' : value instanceof Date ? value.toISOString() : String(value);
@@ -668,12 +1145,16 @@ function csvCell(value) {
   if (/^[\s\x00-\x1f]*[=+\-@]/.test(str) || /^[\t\r\n]/.test(str)) str = `'${str}`;
   return `"${str.replace(/"/g, '""')}"`;
 }
-router.get('/admin/export/:type', requireAdmin, wrap(async (req, res) => {
+router.get('/admin/export/:type', (req, res, next) => {
+  if (['registration-comments', 'member-contacts', 'admin-family-contacts'].includes(req.params.type)) res.set('Cache-Control', 'private, no-store');
+  next();
+}, requireAdmin, wrap(async (req, res) => {
   const spec = Object.hasOwn(exports, req.params.type) ? exports[req.params.type] : null;
   if (!spec) throw new HttpError(404, 'Tipo de exportación no válido.');
+  if (req.params.type === 'admin-family-contacts') expectedAdmin(req);
   const [rows] = await db.query(spec[0]), columns = spec[1];
   const csv = '\ufeff' + [columns.map(csvCell).join(','), ...rows.map(row => columns.map(column => csvCell(row[column])).join(','))].join('\r\n') + '\r\n';
-  res.set('Cache-Control', 'no-store');
+  res.set('Cache-Control', ['registration-comments', 'member-contacts', 'admin-family-contacts'].includes(req.params.type) ? 'private, no-store' : 'no-store');
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="${req.params.type}.csv"`);
   res.send(csv);

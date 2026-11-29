@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
 import express from 'express';
 import Stripe from 'stripe';
-import db from '../server/lib/db.js';
-import router, { webhookHandler } from '../server/routes/stripe.js';
-import { januaryAnchor, nextTrialEnd, subscriptionCheckoutParams, annualInvoiceYear, SUBSCRIPTION_CONSENT_TEXT, SUBSCRIPTION_CONSENT_VERSION } from '../server/lib/subscriptions.js';
+import { januaryAnchor, nextTrialEnd, subscriptionCheckoutParams, annualInvoiceYear, ANNUAL_TRANSFER_CENTS, ANNUAL_CARD_CENTS, SUBSCRIPTION_CONSENT_TEXT, SUBSCRIPTION_CONSENT_VERSION } from '../server/lib/subscriptions.js';
+
+// Se configura antes de importar el pool: puerto inalcanzable y solo mocks.
+const fakeDatabaseUrl = 'mysql://fake:fake@127.0.0.1:1/stripe_test_synthetic';
+process.env.DATABASE_URL = fakeDatabaseUrl;
+const { default: db } = await import('../server/lib/db.js');
+const { default: router, webhookHandler } = await import('../server/routes/stripe.js');
 
 function invoice(year = 2027) {
   return {
@@ -18,14 +24,14 @@ function invoice(year = 2027) {
   };
 }
 
-test('el primer vencimiento no corresponde al año exento y es a las 09:00 Madrid', () => {
+test('ancla histórica: no corresponde al año exento y es a las 09:00 Madrid', () => {
   assert.equal(januaryAnchor(2027), Date.parse('2027-01-01T08:00:00Z') / 1000);
   assert.equal(nextTrialEnd(new Date('2026-06-01T12:00:00Z')), januaryAnchor(2027));
   assert.throws(() => januaryAnchor(2026), RangeError);
   assert.equal(januaryAnchor(2028), Date.parse('2028-01-01T08:00:00Z') / 1000);
 });
 
-test('se exige estrictamente más de 72 horas, incluidas las horas iniciales del 1 de enero', () => {
+test('prueba histórica: se exigían más de 72 horas, incluidas las horas iniciales del 1 de enero', () => {
   const t = januaryAnchor(2027) * 1000;
   assert.equal(nextTrialEnd(new Date(t - 72 * 3600_000 - 1)), januaryAnchor(2027));
   assert.equal(nextTrialEnd(new Date(t - 72 * 3600_000)), null);
@@ -33,29 +39,50 @@ test('se exige estrictamente más de 72 horas, incluidas las horas iniciales del
   assert.equal(nextTrialEnd(new Date('2027-01-01T08:00:00Z')), januaryAnchor(2028));
 });
 
-test('Checkout exige tarjeta y suscripción anual, sin cobro ni cargo único inicial', () => {
-  const params = subscriptionCheckoutParams({ attemptId: 7, familyId: 15, trialEnd: januaryAnchor(2027), expiresAt: 1800000000, origin: 'https://example.org' });
+test('constructor candidato: tarjeta, cobro inicial y renovación voluntaria a los 12 meses desde la activación', () => {
+  const now = new Date('2027-05-20T12:00:00Z');
+  const reference = 'A'.repeat(43);
+  const input = { attemptId: 7, familyId: 15, chargeId: 99, reference,
+    expiresAt: now.getTime() / 1000 + 3600, origin: 'https://example.org', now };
+  const params = subscriptionCheckoutParams(input);
+  assert.equal(ANNUAL_TRANSFER_CENTS, 2000);
+  assert.equal(ANNUAL_CARD_CENTS, 2045);
   assert.equal(params.mode, 'subscription');
   assert.equal(params.payment_method_collection, 'always');
   assert.deepEqual(params.payment_method_types, ['card']);
-  assert.equal(params.subscription_data.trial_end, januaryAnchor(2027));
+  assert.equal('trial_end' in params.subscription_data, false);
+  assert.equal('trial_period_days' in params.subscription_data, false);
+  assert.equal('billing_cycle_anchor' in params.subscription_data, false);
   assert.equal(params.line_items.length, 1);
-  assert.equal(params.line_items[0].price_data.unit_amount, 2000);
+  assert.equal(params.line_items[0].quantity, 1);
+  assert.equal(params.line_items[0].price_data.unit_amount, 2045);
   assert.equal(params.line_items[0].price_data.currency, 'eur');
   assert.deepEqual(params.line_items[0].price_data.recurring, { interval: 'year', interval_count: 1 });
   assert.deepEqual(params.metadata, params.subscription_data.metadata);
+  assert.equal(params.metadata.kind, 'annual_subscription_v2');
   assert.equal(params.metadata.attempt_id, '7');
   assert.equal(params.metadata.family_id, '15');
-  assert.equal(params.client_reference_id, 'subscription-attempt:7');
-  assert.equal(SUBSCRIPTION_CONSENT_VERSION, 'annual-card-v1');
-  assert.match(SUBSCRIPTION_CONSENT_TEXT, /20 €/);
+  assert.equal(params.metadata.charge_id, '99');
+  assert.equal(params.metadata.reference, reference);
+  assert.equal(params.client_reference_id, reference);
+  assert.equal(params.expires_at, input.expiresAt);
+  assert.equal(SUBSCRIPTION_CONSENT_VERSION, 'annual-card-v2');
+  assert.match(SUBSCRIPTION_CONSENT_TEXT, /voluntariamente.*20,45 € al confirmar.*cada 12 meses desde la activación/i);
   assert.match(SUBSCRIPTION_CONSENT_TEXT, /2026 está exento/);
+  const before2027 = new Date('2026-12-31T22:59:59Z');
+  const from2027 = new Date('2026-12-31T23:00:00Z');
+  assert.throws(() => subscriptionCheckoutParams({ ...input, now: before2027, expiresAt: before2027.getTime() / 1000 + 3600 }), RangeError);
+  assert.doesNotThrow(() => subscriptionCheckoutParams({ ...input, now: from2027, expiresAt: from2027.getTime() / 1000 + 3600 }));
 });
 
-test('solo la factura anual exacta determina el año', () => {
+test('validador histórico desconectado: solo la factura de 20 € en enero determina el año', () => {
   assert.equal(annualInvoiceYear(invoice(), 'sub_test'), 2027);
   assert.equal(annualInvoiceYear(invoice(2028), 'sub_test'), 2028);
   assert.equal(annualInvoiceYear(invoice(), 'sub_other'), null);
+  const candidate = invoice();
+  candidate.amount_paid = candidate.amount_due = candidate.subtotal = candidate.total = 2045;
+  candidate.lines.data[0].amount = candidate.lines.data[0].price.unit_amount = 2045;
+  assert.equal(annualInvoiceYear(candidate, 'sub_test'), null, 'el validador histórico no acredita el precio actual');
 });
 
 for (const [label, change] of [
@@ -89,7 +116,16 @@ test('migración adicional idempotente y una fila por familia', async () => {
 
 test('el endpoint de alta permanece cerrado incluso con consentimiento verdadero', async () => {
   const original = db.execute;
-  let calls = 0;
+  const originalConnection = db.getConnection;
+  const oldHttpRequest = http.request, oldHttpsRequest = https.request;
+  const names = ['NODE_ENV', 'STRIPE_ENABLE_ISOLATED_TESTS', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'APP_ORIGIN', 'DATABASE_URL'];
+  const old = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  Object.assign(process.env, { NODE_ENV: 'test', STRIPE_ENABLE_ISOLATED_TESTS: 'true',
+    STRIPE_SECRET_KEY: 'sk_test_local_fake_not_real', STRIPE_WEBHOOK_SECRET: 'whsec_local_fake_not_real',
+    APP_ORIGIN: 'https://example.org', DATABASE_URL: fakeDatabaseUrl });
+  let calls = 0, transactions = 0, networkRequests = 0;
+  db.getConnection = async () => { transactions++; throw new Error('Conexión real prohibida'); };
+  http.request = https.request = () => { networkRequests++; throw new Error('Red externa prohibida'); };
   db.execute = async (sql) => {
     calls++;
     assert.match(sql, /FROM users WHERE id/);
@@ -102,16 +138,24 @@ test('el endpoint de alta permanece cerrado incluso con consentimiento verdadero
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   try {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/member/card/setup`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ consent: true }),
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ consent: true, consentVersion: SUBSCRIPTION_CONSENT_VERSION }),
     });
     const body = await response.json();
     assert.equal(response.status, 503);
     assert.equal(body.ok, false);
     assert.match(body.error, /No se ha registrado consentimiento/);
     assert.equal(calls, 1); // solo autenticación; ninguna escritura ni acceso a Stripe
+    assert.equal(transactions, 0);
+    assert.equal(networkRequests, 0);
   } finally {
     await new Promise(resolve => server.close(resolve));
     db.execute = original;
+    db.getConnection = originalConnection;
+    http.request = oldHttpRequest; https.request = oldHttpsRequest;
+    for (const name of names) {
+      if (old[name] === undefined) delete process.env[name]; else process.env[name] = old[name];
+    }
   }
 });
 
@@ -136,12 +180,14 @@ function fakeWebhookDatabase() {
         if (state.events.includes(args[0])) { const e = new Error('duplicate'); e.code = 'ER_DUP_ENTRY'; throw e; }
         state.events.push(args[0]); return [{ affectedRows: 1 }];
       }
-      if (s.startsWith('SELECT * FROM families WHERE id')) return [[state.family]];
+      if (s.startsWith('SELECT * FROM families WHERE id')) return [[state.family.id === args[0] ? state.family : null].filter(Boolean)];
       if (s.startsWith('SELECT * FROM families WHERE (stripe_customer_id')) {
         return [[(state.family.stripe_customer_id === args[0] && args[0]) ||
           (state.family.stripe_subscription_id === args[2] && args[2]) ? state.family : null].filter(Boolean)];
       }
-      if (s.startsWith('SELECT * FROM subscription_attempts WHERE id')) return [[state.attempt]];
+      if (s.startsWith('SELECT * FROM subscription_attempts WHERE id')) {
+        return [[state.attempt.id === args[0] && state.attempt.family_id === args[1] ? state.attempt : null].filter(Boolean)];
+      }
       if (s.startsWith('SELECT * FROM subscription_attempts WHERE family_id')) {
         return [[state.attempt.family_id === args[0] && state.attempt.stripe_subscription_id === args[1] ? state.attempt : null].filter(Boolean)];
       }
@@ -212,17 +258,25 @@ async function signedWebhook(id, type, object) {
 
 async function withWebhookMock(t, run) {
   const originalConnection = db.getConnection;
+  const oldHttpRequest = http.request, oldHttpsRequest = https.request;
+  let networkRequests = 0;
   const old = { ...process.env };
   const fake = fakeWebhookDatabase();
-  t.mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-01T10:00:00Z') });
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2027-05-20T12:00:00Z') });
+  t.mock.method(console, 'error', () => {});
   process.env.STRIPE_SECRET_KEY = 'sk_test_local_fake_not_real';
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_local_fake_not_real';
   process.env.APP_ORIGIN = 'https://example.org';
+  process.env.NODE_ENV = 'test';
+  process.env.STRIPE_ENABLE_ISOLATED_TESTS = 'true';
+  process.env.DATABASE_URL = fakeDatabaseUrl;
   db.getConnection = async () => fake.conn;
-  try { await run(fake); }
+  http.request = https.request = () => { networkRequests++; throw new Error('Red externa prohibida'); };
+  try { await run(fake); assert.equal(networkRequests, 0); }
   finally {
     db.getConnection = originalConnection;
-    for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'APP_ORIGIN']) {
+    http.request = oldHttpRequest; https.request = oldHttpsRequest;
+    for (const name of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'APP_ORIGIN', 'NODE_ENV', 'STRIPE_ENABLE_ISOLATED_TESTS', 'DATABASE_URL']) {
       if (old[name] === undefined) delete process.env[name]; else process.env[name] = old[name];
     }
     t.mock.timers.reset();
@@ -233,79 +287,119 @@ function recurringInvoice() {
   return { ...invoice(), customer: 'cus_test', subscription: 'sub_test', subscription_details: { metadata: subMetadata } };
 }
 
-test('webhook: prueba de cero, factura antes del alta, reintento y deduplicación por factura', async t => {
+async function assertRejectedWithoutWrites(fake, id, type, object, expectedStatus = 500) {
+  const before = structuredClone(fake.state);
+  const response = await signedWebhook(id, type, object);
+  assert.equal(response.status, expectedStatus, `${type}: el evento debe quedar pendiente de conciliación`);
+  assert.deepEqual(response.body, { ok: false, error: expectedStatus === 404
+    ? 'La unidad familiar no existe.' : 'No se pudo completar la operación.' });
+  assert.deepEqual(fake.state, before, `${type}: rollback completo, incluido el evento`);
+}
+
+test('webhook: facturas prototipo de cero, 20 € o 20,45 € no acreditan ni al reenviarse', async t => {
   await withWebhookMock(t, async fake => {
-    const trial = { ...recurringInvoice(), id: 'in_trial', amount_paid: 0 };
-    assert.equal((await signedWebhook('evt_trial', 'invoice.paid', trial)).status, 200);
-    assert.equal(fake.state.payments.length, 0);
-    assert.equal(fake.state.charge.status, 'pending');
-    const due = recurringInvoice();
-    assert.equal((await signedWebhook('evt_invoice_1', 'invoice.paid', due)).status, 500);
-    assert.equal(fake.state.events.includes('evt_invoice_1'), false);
-    assert.equal((await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject)).status, 200);
-    assert.equal(fake.state.attempt.state, 'completed');
-    assert.equal(fake.state.family.stripe_subscription_id, 'sub_test');
-    assert.equal((await signedWebhook('evt_invoice_1', 'invoice.paid', due)).status, 200);
-    assert.equal(fake.state.charge.status, 'paid');
-    assert.equal(fake.state.payments.length, 1);
-    assert.equal(fake.state.payments[0].status, 'paid');
-    assert.equal((await signedWebhook('evt_invoice_2', 'invoice.paid', due)).status, 200);
-    assert.equal(fake.state.payments.length, 1);
-    assert.equal(fake.state.payments[0].status, 'paid');
+    for (const [label, amountPaid, kind, reason] of [
+      ['trial', 0, 'annual_subscription', 'subscription_create'],
+      ['historica', 2000, 'annual_subscription', 'subscription_cycle'],
+      ['candidata_inicial', 2045, 'annual_subscription_v2', 'subscription_create'],
+      ['candidata_renovacion', 2045, 'annual_subscription_v2', 'subscription_cycle'],
+    ]) {
+      const item = recurringInvoice();
+      item.amount_paid = amountPaid;
+      item.billing_reason = reason;
+      if (amountPaid === 2045) {
+        item.amount_due = item.subtotal = item.total = 2045;
+        item.lines.data[0].amount = item.lines.data[0].price.unit_amount = 2045;
+        item.lines.data[0].period = {
+          start: Date.parse('2027-05-20T12:00:00Z') / 1000,
+          end: Date.parse('2028-05-20T12:00:00Z') / 1000,
+        };
+      }
+      item.subscription_details.metadata = { ...subMetadata, kind };
+      for (const type of ['invoice.paid', 'invoice.payment_failed']) {
+        const id = `evt_${label}_${type}`;
+        await assertRejectedWithoutWrites(fake, id, type, item);
+        await assertRejectedWithoutWrites(fake, id, type, item); // el rollback permite el reenvío
+      }
+    }
   });
 });
 
-test('webhook: si la cuota ya estaba pagada se registra revisión y no otro pago aceptado', async t => {
+test('webhook: una factura heredada no altera una cuota ya pagada ni crea otro pago', async t => {
   await withWebhookMock(t, async fake => {
-    await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject);
     fake.state.charge.status = 'paid';
-    assert.equal((await signedWebhook('evt_invoice_1', 'invoice.paid', recurringInvoice())).status, 200);
-    assert.equal(fake.state.payments.length, 1);
-    assert.equal(fake.state.payments[0].status, 'needs_review');
+    fake.state.payments.push({ id: 3, family_id: 15, charge_id: 99, amount_cents: 2000,
+      provider: 'manual', status: 'paid', reference: 'Pago manual anterior' });
+    await assertRejectedWithoutWrites(fake, 'evt_invoice_paid_charge', 'invoice.paid', recurringInvoice());
   });
 });
 
-test('webhook: una finalización posterior a la expiración queda para revisión', async t => {
+test('webhook: sesiones prototipo y candidatas se rechazan, también tras expiración o cancelación', async t => {
   await withWebhookMock(t, async fake => {
-    await signedWebhook('evt_expired', 'checkout.session.expired', { ...sessionEventObject, status: 'expired' });
-    assert.equal(fake.state.attempt.state, 'expired');
-    await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject);
-    assert.equal(fake.state.attempt.state, 'needs_review');
-    assert.equal((await signedWebhook('evt_invoice', 'invoice.paid', recurringInvoice())).status, 200);
-    assert.equal(fake.state.charge.status, 'pending');
-    assert.equal(fake.state.payments[0].status, 'needs_review');
+    for (const state of ['open', 'expired', 'needs_review', 'cancelled']) {
+      fake.state.attempt.state = state;
+      for (const kind of ['annual_subscription', 'annual_subscription_v2']) {
+        for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded',
+          'checkout.session.async_payment_failed', 'checkout.session.expired']) {
+          const session = { ...sessionEventObject, metadata: { ...subMetadata, kind },
+            status: type === 'checkout.session.expired' ? 'expired' : 'complete' };
+          await assertRejectedWithoutWrites(fake, `evt_${state}_${kind}_${type}`, type, session);
+        }
+      }
+    }
   });
 });
 
-test('webhook: una baja previa a un checkout tardío no revive la suscripción', async t => {
+test('webhook: la baja exige vínculo previo y el checkout tardío no revive la suscripción', async t => {
   await withWebhookMock(t, async fake => {
-    await signedWebhook('evt_deleted', 'customer.subscription.deleted', { id: 'sub_test', customer: 'cus_test', metadata: subMetadata });
+    const deletion = { id: 'sub_test', customer: 'cus_test', metadata: subMetadata };
+    await assertRejectedWithoutWrites(fake, 'evt_unbound', 'customer.subscription.deleted', deletion);
+    fake.state.family.stripe_customer_id = fake.state.attempt.stripe_customer_id = 'cus_test';
+    fake.state.family.stripe_subscription_id = fake.state.attempt.stripe_subscription_id = 'sub_test';
+    for (const [label, object] of [
+      ['cliente', { ...deletion, customer: 'cus_other' }],
+      ['suscripcion', { ...deletion, id: 'sub_other' }],
+      ['familia', { ...deletion, metadata: { ...subMetadata, family_id: '16' } }],
+      ['intento', { ...deletion, metadata: { ...subMetadata, attempt_id: '8' } }],
+    ]) await assertRejectedWithoutWrites(fake, `evt_wrong_${label}`, 'customer.subscription.deleted', object, label === 'familia' ? 404 : 500);
+    assert.equal((await signedWebhook('evt_deleted', 'customer.subscription.deleted', deletion)).status, 200);
     assert.equal(fake.state.attempt.state, 'cancelled');
-    await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject);
+    assert.equal((await signedWebhook('evt_deleted', 'customer.subscription.deleted', deletion)).status, 200);
+    await assertRejectedWithoutWrites(fake, 'evt_checkout_late', 'checkout.session.completed', sessionEventObject);
     assert.equal(fake.state.attempt.state, 'cancelled');
     assert.equal(fake.state.family.payment_method, 'manual');
+    assert.equal(fake.state.charge.status, 'pending');
+    assert.equal(fake.state.payments.length, 0);
   });
 });
 
-test('webhook: factura sin metadata se concilia por suscripción ya autenticada', async t => {
+test('webhook: factura sin metadata pero vinculada requiere conciliación y no acredita', async t => {
   await withWebhookMock(t, async fake => {
-    await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject);
-    const item = recurringInvoice();
-    delete item.subscription_details;
-    assert.equal((await signedWebhook('evt_invoice_without_meta', 'invoice.paid', item)).status, 200);
-    assert.equal(fake.state.charge.status, 'paid');
-    assert.equal(fake.state.payments.length, 1);
+    fake.state.family.stripe_customer_id = fake.state.attempt.stripe_customer_id = 'cus_test';
+    fake.state.family.stripe_subscription_id = fake.state.attempt.stripe_subscription_id = 'sub_test';
+    for (const match of ['ambos', 'cliente', 'suscripcion']) {
+      const item = recurringInvoice();
+      delete item.subscription_details;
+      if (match === 'cliente') delete item.subscription;
+      if (match === 'suscripcion') delete item.customer;
+      await assertRejectedWithoutWrites(fake, `evt_no_metadata_${match}`, 'invoice.paid', item);
+    }
+    // Factura sin vínculo: se ignora, pero no se crea ningún pago ni se altera la cuota.
+    const unrelated = { ...recurringInvoice(), customer: 'cus_other', subscription: 'sub_other' };
+    delete unrelated.subscription_details;
+    const before = structuredClone(fake.state);
+    assert.equal((await signedWebhook('evt_unrelated', 'invoice.paid', unrelated)).status, 200);
+    before.events.push('evt_unrelated');
+    assert.deepEqual(fake.state, before);
   });
 });
 
-test('webhook: crea la cuota del año actual si el programador todavía no lo ha hecho', async t => {
+test('webhook: factura prototipo no inventa una cuota si aún no existe', async t => {
   await withWebhookMock(t, async fake => {
-    await signedWebhook('evt_checkout', 'checkout.session.completed', sessionEventObject);
     fake.state.charge = null;
-    assert.equal((await signedWebhook('evt_invoice_first', 'invoice.paid', recurringInvoice())).status, 200);
-    assert.equal(fake.state.charge.year, 2027);
-    assert.equal(fake.state.charge.status, 'paid');
-    assert.equal(fake.state.payments[0].status, 'paid');
+    await assertRejectedWithoutWrites(fake, 'evt_invoice_first', 'invoice.paid', recurringInvoice());
+    assert.equal(fake.state.charge, null);
+    assert.deepEqual(fake.state.payments, []);
   });
 });
 

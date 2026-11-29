@@ -1,0 +1,74 @@
+.registration-address {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.registration-address legend {
+  padding: 0;
+  margin-bottom: 12px;
+  color: #1d4e50;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.registration-address__fields {
+  display: grid;
+  gap: 16px;
+}
+
+.registration-address__row,
+.registration-address__apartment {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+
+.registration-address__apartment {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.registration-address label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: #234e51;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.registration-address select,
+.registration-address input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 49px;
+  padding: 12px 13px;
+  color: #143d50;
+  background: #fbfdfb;
+  border: 1px solid #d6e4dc;
+  border-radius: 0;
+  font: inherit;
+  font-weight: 400;
+}
+
+.registration-address select:focus-visible,
+.registration-address input:focus-visible {
+  border-color: #008b78;
+  outline: 2px solid #008b78;
+  outline-offset: 1px;
+}
+
+.registration-address__optional {
+  color: #647c74;
+  font-weight: 400;
+}
+
+@media (max-width: 600px) {
+  .registration-address__row,
+  .registration-address__apartment {
+    grid-template-columns: 1fr;
+  }
+}

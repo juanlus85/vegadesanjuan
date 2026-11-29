@@ -1,7 +1,8 @@
 import { Router } from 'express';
+import { createHash } from 'node:crypto';
 import db from '../lib/db.js';
 import { requireUser, requireAdmin } from '../lib/auth.js';
-import { HttpError, bool, integer, madridDateTime, parseEventDate, positiveId, route, stripeConfig, text, transaction } from '../lib/stripe.js';
+import { HttpError, bool, integer, madridDateTime, parseEventDate, positiveId, requireStripeConfig, route, stripeConfig, text, transaction } from '../lib/stripe.js';
 
 const router = Router();
 // El límite es el máximo representable por las columnas INT UNSIGNED, no un
@@ -20,12 +21,85 @@ async function lockFamily(conn, id) {
   if (rows[0].status !== 'active') throw new HttpError(403, 'La unidad familiar debe estar activa.');
 }
 
+function missingAttendanceTable(error) {
+  return error?.code === 'ER_NO_SUCH_TABLE' && /^Table '[^']+\.event_rsvp_details' doesn't exist$/i.test(error.sqlMessage || '');
+}
+async function clearAttendanceDetails(conn, id, family, allowMissing = false) {
+  try {
+    await conn.execute(`DELETE FROM event_rsvp_details WHERE rsvp_id IN
+      (SELECT id FROM event_rsvps WHERE event_id = ? AND family_id = ?)`, [id, family]);
+  } catch (error) {
+    // Solo los endpoints heredados funcionan antes de instalar la tabla. No
+    // ocultar errores de permisos, bloqueos, conexiones u otras tablas.
+    if (!allowMissing || !missingAttendanceTable(error)) throw error;
+  }
+}
+
 async function lockEvent(conn, id, requireAvailable = true) {
-  const [rows] = await conn.execute('SELECT *, (starts_at > ?) AS upcoming FROM events WHERE id = ? FOR UPDATE', [madridDateTime(), id]);
+  const [rows] = await conn.execute('SELECT * FROM events WHERE id = ? FOR UPDATE', [id]);
   const event = rows[0];
   if (!event || (requireAvailable && !event.published)) throw new HttpError(404, 'Evento no encontrado.');
-  if (requireAvailable && !event.upcoming) throw new HttpError(409, 'El evento ya ha comenzado.');
   return event;
+}
+
+// Invocar solo después de adquirir todos los bloqueos de la operación y justo
+// antes de insertar: una fecha calculada antes de FOR UPDATE puede caducar al esperar.
+async function requireEventUpcoming(conn, id) {
+  const now = new Date(), localNow = madridDateTime(now);
+  const [rows] = await conn.execute('SELECT starts_at, (starts_at > ?) AS upcoming FROM events WHERE id = ? FOR UPDATE', [localNow, id]);
+  // starts_at es una hora civil sin offset. Durante la segunda ocurrencia de la
+  // hora repetida de otoño, el mismo 02:xx puede haber comenzado ya en la primera.
+  // Ante esa ambigüedad se cierra, sin inferir cuál de las dos eligió el gestor.
+  const repeatedHour = madridDateTime(new Date(now.getTime() - 60 * 60 * 1000)) === localNow;
+  if (rows.length !== 1 || Number(rows[0].upcoming) !== 1 ||
+      (repeatedHour && String(rows[0].starts_at).slice(0, 13) === localNow.slice(0, 13))) {
+    throw new HttpError(409, 'El evento ya ha comenzado o su hora requiere revisión.');
+  }
+}
+async function lockRsvp(conn, id, family) {
+  await conn.execute('SELECT id FROM event_rsvps WHERE event_id = ? AND family_id = ? FOR UPDATE', [id, family]);
+}
+
+// Misma normalización para pedidos y cargos. La referencia debe ser el ID de la
+// operación bancaria, no el concepto ni el nombre del pagador; esto no prueba
+// que dos IDs diferentes no describan la misma transferencia.
+function bankReferenceKey(reference) {
+  return reference.normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+export async function claimManualBankReference(conn, reference, targetType, targetId) {
+  const key = bankReferenceKey(reference);
+  if (!key || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(reference)) return false;
+  // Mantener el bloqueo de metadatos y verificar la garantía real de InnoDB y
+  // su clave primaria: CREATE TABLE IF NOT EXISTS no repara un esquema erróneo.
+  await conn.execute('SELECT reference_hash FROM manual_bank_references LIMIT 0 FOR UPDATE');
+  const [tables] = await conn.execute(`SELECT ENGINE AS engine, TABLE_TYPE AS table_type FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'manual_bank_references'`);
+  const [columns] = await conn.execute(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'manual_bank_references' AND COLUMN_NAME = 'reference_hash'`);
+  const [indexes] = await conn.execute(`SELECT COLUMN_NAME AS column_name, SEQ_IN_INDEX AS seq_in_index, SUB_PART AS sub_part, NON_UNIQUE AS non_unique
+    FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'manual_bank_references' AND INDEX_NAME = 'PRIMARY'`);
+  if (tables.length !== 1 || tables[0].table_type !== 'BASE TABLE' || String(tables[0].engine).toLowerCase() !== 'innodb' ||
+      columns.length !== 1 || String(columns[0].column_type).toLowerCase() !== 'binary(32)' || columns[0].is_nullable !== 'NO' ||
+      indexes.length !== 1 || indexes[0].column_name !== 'reference_hash' || Number(indexes[0].seq_in_index) !== 1 ||
+      indexes[0].sub_part != null || Number(indexes[0].non_unique) !== 0) throw new Error('Registro de referencias incompatible.');
+  const hash = createHash('sha256').update(key, 'utf8').digest();
+  try {
+    await conn.execute('INSERT INTO manual_bank_references (reference_hash, target_type, target_id) VALUES (?, ?, ?)', [hash, targetType, targetId]);
+  } catch (error) {
+    if (error?.code === 'ER_DUP_ENTRY') return false;
+    throw error;
+  }
+  const [claimed] = await conn.execute('SELECT target_type, CAST(target_id AS CHAR) AS target_id FROM manual_bank_references WHERE reference_hash = ? FOR UPDATE', [hash]);
+  if (claimed.length !== 1 || claimed[0].target_type !== targetType || claimed[0].target_id !== String(targetId)) {
+    throw new Error('No se pudo verificar la reserva de referencia.');
+  }
+  // No se modifican ni rellenan referencias históricas; se cotejan de manera
+  // conservadora. Todas las instancias escritoras deben ejecutar este protocolo.
+  const [previous] = await conn.execute("SELECT reference FROM payments WHERE provider = 'manual' AND reference IS NOT NULL");
+  if (previous.some(row => typeof row.reference === 'string' && bankReferenceKey(row.reference) === key)) return false;
+  const [charges] = await conn.execute('SELECT CAST(id AS CHAR) AS id, paid_reference FROM charges WHERE paid_reference IS NOT NULL');
+  return !charges.some(row => !(targetType === 'charge' && String(row.id) === String(targetId)) &&
+    typeof row.paid_reference === 'string' && bankReferenceKey(row.paid_reference) === key);
 }
 
 function eventFields(body, creating) {
@@ -48,33 +122,242 @@ function eventFields(body, creating) {
 
 router.get('/member/events', requireUser, route(async (req, res) => {
   const family = familyId(req);
-  const [families] = await db.execute('SELECT status FROM families WHERE id = ?', [family]);
-  if (!families[0]) throw new HttpError(403, 'La unidad familiar no existe.');
-  const [rows] = await db.execute(`
-    SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
-      (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
-      COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
-        AND (t.status = 'paid' OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
-    FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
-    WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [family, family, family]);
-  const events = rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
+  const userId = positiveId(req.session.userId), role = req.session.role;
+  const events = await transaction(db, async conn => {
+    // Bloquear familia → cuenta antes de leer las reservas y datos familiares.
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+    if (!families[0]) throw new HttpError(403, 'La unidad familiar no existe.');
+    if (!['pending', 'active'].includes(families[0].status)) throw new HttpError(403, 'La unidad familiar no está disponible.');
+    const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [userId]);
+    const account = accounts[0];
+    if (!account || !account.active || Number(account.id) !== userId || account.family_id == null ||
+        Number(account.family_id) !== family || account.role !== role || Number(req.session.userId) !== userId ||
+        Number(req.session.familyId) !== family || req.session.role !== role) {
+      throw new HttpError(409, 'Tu cuenta o familia ha cambiado; actualiza la página.');
+    }
+    const [rows] = await conn.execute(`
+      SELECT e.*, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, COALESCE(r.attending, 0) AS rsvp,
+        (SELECT COUNT(*) FROM family_members fm WHERE fm.family_id = ?) AS memberLimit,
+        COALESCE((SELECT SUM(t.member_qty) FROM ticket_orders t WHERE t.event_id = e.id AND t.family_id = ?
+          AND (t.status = 'paid' OR (t.status = 'pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())))), 0) AS memberBooked
+      FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
+      WHERE e.published = 1 ORDER BY e.starts_at ASC, e.id ASC`, [family, family, family]);
+    return rows.map(e => ({ ...e, rsvp: Boolean(e.rsvp), memberLimit: Number(e.memberLimit), memberBooked: Number(e.memberBooked) }));
+  });
   res.json({ ok: true, events });
 }));
 
 router.post('/member/events/:id/rsvp', requireUser, route(async (req, res) => {
   const id = positiveId(req.params.id);
   const family = familyId(req);
+  const identity = { userId: positiveId(req.session.userId), familyId: family };
   const attending = bool(req.body?.attending, 'attending');
   await transaction(db, async conn => {
     await lockEvent(conn, id);
     await lockFamily(conn, family);
+    await checkLockedIdentity(conn, req, identity);
+    await lockRsvp(conn, id, family);
+    await requireEventUpcoming(conn, id);
     await conn.execute(`INSERT INTO event_rsvps (event_id, family_id, attending) VALUES (?, ?, ?)
       ON DUPLICATE KEY UPDATE attending = VALUES(attending)`, [id, family, attending ? 1 : 0]);
+    await clearAttendanceDetails(conn, id, family, true);
   });
   res.json({ ok: true });
 }));
 
-router.post('/member/events/:id/checkout', requireUser, route(async (req, res) => {
+router.post('/member/events/:id/rsvp/v2', (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); }, requireUser, route(async (req, res) => {
+  const id = positiveId(req.params.id), family = familyId(req);
+  // Headers are preconditions only. The family and account always come from
+  // the authenticated session, and are checked again under their row locks.
+  const identity = { userId: positiveId(req.get('X-Expected-User-Id')), familyId: positiveId(req.get('X-Expected-Family-Id')) };
+  const sessionChanged = () => new HttpError(409, 'Tu sesión, cuenta o familia ha cambiado; recarga la página o inicia sesión de nuevo.');
+  if (identity.userId !== Number(req.session.userId) || identity.familyId !== family) throw sessionChanged();
+  const attending = bool(req.body?.attending, 'attending');
+  await transaction(db, async conn => {
+    // Preserve the event → family order also used by ticket orders.
+    await lockEvent(conn, id);
+    await lockFamily(conn, family);
+    const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [req.session.userId]);
+    const account = accounts[0];
+    if (!account || !account.active || Number(account.id) !== identity.userId || account.family_id == null ||
+        Number(account.family_id) !== family || account.role !== req.session.role ||
+        Number(req.session.userId) !== identity.userId || Number(req.session.familyId) !== family) throw sessionChanged();
+    await lockRsvp(conn, id, family);
+    await requireEventUpcoming(conn, id);
+    await conn.execute(`INSERT INTO event_rsvps (event_id, family_id, attending) VALUES (?, ?, ?)
+      ON DUPLICATE KEY UPDATE attending = VALUES(attending)`, [id, family, attending ? 1 : 0]);
+    await clearAttendanceDetails(conn, id, family, true);
+  });
+  res.json({ ok: true, identity });
+}));
+
+const privateNoStore = (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
+const sessionChanged = () => new HttpError(409, 'Tu sesión, cuenta o familia ha cambiado; recarga la página o inicia sesión de nuevo.');
+function expectedIdentity(req) {
+  const identity = { userId: positiveId(req.get('X-Expected-User-Id')), familyId: positiveId(req.get('X-Expected-Family-Id')) };
+  if (identity.userId !== Number(req.session.userId) || identity.familyId !== familyId(req)) throw sessionChanged();
+  return identity;
+}
+async function checkLockedIdentity(conn, req, identity) {
+  const [accounts] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [identity.userId]);
+  const account = accounts[0];
+  if (!account || !account.active || Number(account.id) !== identity.userId || account.family_id == null ||
+      Number(account.family_id) !== identity.familyId || account.role !== req.session.role ||
+      Number(req.session.userId) !== identity.userId || Number(req.session.familyId) !== identity.familyId) throw sessionChanged();
+}
+
+// Lectura separada de v2: permite distinguir una declaración histórica sin
+// desglose (null) de una cantidad efectivamente declarada como cero.
+router.get('/member/events/rsvps/v3', privateNoStore, requireUser, route(async (req, res) => {
+  const family = familyId(req), identity = expectedIdentity(req);
+  const result = await transaction(db, async conn => {
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+    if (!families[0] || !['active', 'pending'].includes(families[0].status)) throw sessionChanged();
+    await checkLockedIdentity(conn, req, identity);
+    const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
+    const [rows] = await conn.execute(`SELECT e.id AS eventId, COALESCE(r.attending, 0) AS attending,
+      d.adult_qty AS adultQty, d.child_qty AS childQty, d.guest_qty AS guestQty
+      FROM events e LEFT JOIN event_rsvps r ON r.event_id = e.id AND r.family_id = ?
+      LEFT JOIN event_rsvp_details d ON d.rsvp_id = r.id AND r.attending = 1
+      WHERE e.published = 1 ORDER BY e.id`, [family]);
+    return { memberLimit: Number(limits[0].n), rsvps: rows.map(row => ({
+      eventId: Number(row.eventId), attending: Boolean(row.attending),
+      details: row.adultQty == null ? null : { adultQty: Number(row.adultQty), childQty: Number(row.childQty), guestQty: Number(row.guestQty) },
+    })) };
+  });
+  res.json({ ok: true, identity, ...result });
+}));
+
+router.post('/member/events/:id/rsvp/v3', privateNoStore, requireUser, route(async (req, res) => {
+  const id = positiveId(req.params.id), family = familyId(req), identity = expectedIdentity(req);
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Datos de asistencia no válidos.');
+  const attending = bool(body.attending, 'attending');
+  const allowed = attending ? ['attending', 'adultQty', 'childQty', 'guestQty'] : ['attending'];
+  if (Object.keys(body).some(key => !allowed.includes(key))) throw new HttpError(400, 'Datos de asistencia no válidos.');
+  let details = null;
+  if (attending) {
+    details = {
+      adultQty: integer(body.adultQty, 'La cantidad de adultos', 0, MAX_QUANTITY),
+      childQty: integer(body.childQty, 'La cantidad de niños', 0, MAX_QUANTITY),
+      guestQty: integer(body.guestQty, 'La cantidad de invitados', 0, MAX_QUANTITY),
+    };
+    if (details.adultQty + details.childQty + details.guestQty === 0) throw new HttpError(400, 'Indica al menos una persona.');
+  }
+  await transaction(db, async conn => {
+    // Orden compartido con pedidos: evento → familia → cuenta.
+    await lockEvent(conn, id);
+    await lockFamily(conn, family);
+    await checkLockedIdentity(conn, req, identity);
+    if (details) {
+      const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
+      if (details.adultQty + details.childQty > Number(limits[0].n)) throw new HttpError(422, 'Adultos y niños familiares superan las personas registradas en tu familia.');
+    }
+    await lockRsvp(conn, id, family);
+    await requireEventUpcoming(conn, id);
+    await conn.execute(`INSERT INTO event_rsvps (event_id, family_id, attending) VALUES (?, ?, ?)
+      ON DUPLICATE KEY UPDATE attending = VALUES(attending)`, [id, family, attending ? 1 : 0]);
+    await clearAttendanceDetails(conn, id, family);
+    if (details) {
+      const [rsvps] = await conn.execute('SELECT id FROM event_rsvps WHERE event_id = ? AND family_id = ? FOR UPDATE', [id, family]);
+      if (rsvps.length !== 1) throw new Error('No se pudo identificar la asistencia.');
+      await conn.execute('INSERT INTO event_rsvp_details (rsvp_id, adult_qty, child_qty, guest_qty) VALUES (?, ?, ?, ?)',
+        [rsvps[0].id, details.adultQty, details.childQty, details.guestQty]);
+    }
+  });
+  res.json({ ok: true, identity, attending, details });
+}));
+
+function manualOrder(row) {
+  const nums = [row.adult_qty, row.child_qty, row.guest_qty, row.member_qty, row.member_price_cents, row.guest_price_cents, row.amount_cents, row.snapshot_amount].map(Number);
+  if (nums.some(n => !Number.isSafeInteger(n) || n < 0 || n > MAX_QUANTITY) ||
+      nums[0] + nums[1] !== nums[3] || nums[6] !== nums[7] ||
+      (nums[0] + nums[1]) * nums[4] + nums[2] * nums[5] !== nums[6] ||
+      row.expires_at != null || row.stripe_session_id != null) throw new Error('Pedido manual incoherente.');
+  return { id: Number(row.id), eventId: Number(row.event_id), status: row.status,
+    adultQty: Number(row.adult_qty), childQty: Number(row.child_qty), guestQty: Number(row.guest_qty),
+    memberPriceCents: Number(row.member_price_cents), guestPriceCents: Number(row.guest_price_cents),
+    amountCents: Number(row.amount_cents), requestKey: row.request_key, createdAt: row.created_at };
+}
+const manualOrderSelect = `SELECT t.id, t.event_id, t.family_id, t.status, t.member_qty, t.guest_qty, t.amount_cents, t.created_at, t.expires_at, t.stripe_session_id,
+  m.request_key, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount
+  FROM event_manual_orders m JOIN ticket_orders t ON t.id = m.order_id AND t.family_id = m.family_id`;
+
+router.get('/member/events/orders/v3', privateNoStore, requireUser, route(async (req, res) => {
+  const family = familyId(req), identity = expectedIdentity(req);
+  const orders = await transaction(db, async conn => {
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+    if (!families[0] || !['active', 'pending'].includes(families[0].status)) throw sessionChanged();
+    await checkLockedIdentity(conn, req, identity);
+    const [rows] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? ORDER BY t.id DESC`, [family]);
+    return rows.map(manualOrder);
+  });
+  res.json({ ok: true, identity, orders });
+}));
+
+// La clave representa UNA intención concreta. Su reutilización con otras
+// cantidades o evento se rechaza; reintentar la misma petición es idempotente.
+router.post('/member/events/:id/orders/manual/v3', privateNoStore, requireUser, route(async (req, res) => {
+  const id = positiveId(req.params.id), family = familyId(req), identity = expectedIdentity(req), body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some(k => !['requestKey', 'adultQty', 'childQty', 'guestQty', 'expectedMemberPriceCents', 'expectedGuestPriceCents'].includes(k))) throw new HttpError(400, 'Datos del pedido no válidos.');
+  const requestKey = body.requestKey;
+  if (typeof requestKey !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(requestKey)) throw new HttpError(400, 'Clave del pedido no válida.');
+  const adultQty = integer(body.adultQty, 'La cantidad de adultos', 0, MAX_QUANTITY);
+  const childQty = integer(body.childQty, 'La cantidad de niños', 0, MAX_QUANTITY);
+  const guestQty = integer(body.guestQty, 'La cantidad de invitados', 0, MAX_QUANTITY);
+  const expectedMemberPriceCents = integer(body.expectedMemberPriceCents, 'El precio familiar esperado', 0, MAX_QUANTITY);
+  const expectedGuestPriceCents = integer(body.expectedGuestPriceCents, 'El precio de invitado esperado', 0, MAX_QUANTITY);
+  const memberQty = adultQty + childQty;
+  if (memberQty + guestQty === 0) throw new HttpError(400, 'Indica al menos una entrada.');
+  const result = await transaction(db, async conn => {
+    const event = await lockEvent(conn, id, false);
+    await lockFamily(conn, family);
+    await checkLockedIdentity(conn, req, identity);
+    const [previous] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? AND m.request_key = ?`, [family, requestKey]);
+    if (previous.length) {
+      const row = previous[0];
+      if (previous.length !== 1 || Number(row.event_id) !== id || Number(row.adult_qty) !== adultQty ||
+          Number(row.child_qty) !== childQty || Number(row.guest_qty) !== guestQty || Number(row.member_price_cents) !== expectedMemberPriceCents ||
+          Number(row.guest_price_cents) !== expectedGuestPriceCents || Number(row.amount_cents) !== Number(row.snapshot_amount)) {
+        throw new HttpError(409, 'Esta clave ya corresponde a otro pedido; revisa tus pedidos.');
+      }
+      return { order: manualOrder(row), replay: true };
+    }
+    if (!event.published) throw new HttpError(404, 'Evento no encontrado.');
+    if (Number(event.tickets_enabled) !== 1 || Number(event.price_confirmed) !== 1) throw new HttpError(422, 'La venta o los precios de este evento aún no están confirmados.');
+    // Distintas pestañas pueden perder una clave antes de recibir la respuesta.
+    // No crear otro pedido manual pendiente para la misma familia y evento.
+    const [open] = await conn.execute(`SELECT t.id FROM ticket_orders t JOIN event_manual_orders m ON m.order_id = t.id AND m.family_id = t.family_id
+      WHERE t.event_id = ? AND t.family_id = ? AND t.status = 'pending' FOR UPDATE`, [id, family]);
+    if (open.length) throw new HttpError(422, 'Ya existe un pedido manual pendiente para esta familia y evento. Consulta tus pedidos.');
+    const memberPriceCents = integer(Number(event.member_price_cents), 'El precio familiar', 0, MAX_QUANTITY);
+    const guestPriceCents = integer(Number(event.guest_price_cents), 'El precio de invitado', 0, MAX_QUANTITY);
+    if (memberPriceCents !== expectedMemberPriceCents || guestPriceCents !== expectedGuestPriceCents) throw new HttpError(422, 'Los precios han cambiado. Actualiza el evento y revisa el importe.');
+    const amountCents = memberQty * memberPriceCents + guestQty * guestPriceCents;
+    if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > MAX_QUANTITY) throw new HttpError(422, 'El importe no permite un pedido por transferencia; consulta con administración.');
+    const [limits] = await conn.execute('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', [family]);
+    const [booked] = await conn.execute(`SELECT COALESCE(SUM(member_qty), 0) AS n FROM ticket_orders
+      WHERE event_id = ? AND family_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id, family]);
+    if (Number(booked[0].n) + memberQty > Number(limits[0].n)) throw new HttpError(422, 'Superas el límite familiar incluyendo pedidos pendientes y pagados.');
+    if (event.capacity != null) {
+      const [occupied] = await conn.execute(`SELECT COALESCE(SUM(member_qty + guest_qty), 0) AS n FROM ticket_orders
+        WHERE event_id = ? AND (status = 'paid' OR (status = 'pending' AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())))`, [id]);
+      if (Number(occupied[0].n) + memberQty + guestQty > Number(event.capacity)) throw new HttpError(422, 'No quedan suficientes plazas para este pedido.');
+    }
+    await requireEventUpcoming(conn, id);
+    const [insert] = await conn.execute(`INSERT INTO ticket_orders (event_id, family_id, member_qty, guest_qty, amount_cents, status, expires_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', NULL)`, [id, family, memberQty, guestQty, amountCents]);
+    const orderId = positiveId(insert.insertId);
+    await conn.execute(`INSERT INTO event_manual_orders
+      (order_id, family_id, request_key, adult_qty, child_qty, member_price_cents, guest_price_cents, amount_cents)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [orderId, family, requestKey, adultQty, childQty, memberPriceCents, guestPriceCents, amountCents]);
+    return { order: { id: orderId, eventId: id, status: 'pending', adultQty, childQty, guestQty, memberPriceCents, guestPriceCents, amountCents, requestKey }, replay: false };
+  });
+  res.status(result.replay ? 200 : 201).json({ ok: true, identity, ...result });
+}));
+
+router.post('/member/events/:id/checkout', requireStripeConfig, requireUser, route(async (req, res) => {
   const id = positiveId(req.params.id);
   const family = familyId(req);
   const memberQty = integer(req.body?.memberQty, 'La cantidad de socios', 0, MAX_QUANTITY);
@@ -105,6 +388,7 @@ router.post('/member/events/:id/checkout', requireUser, route(async (req, res) =
     if (!Number.isSafeInteger(amount) || amount < 50 || amount > MAX_STRIPE_AMOUNT) {
       throw new HttpError(400, 'El importe no permite un pago con tarjeta; consulta con administración.');
     }
+    await requireEventUpcoming(conn, id);
     const [result] = await conn.execute(`INSERT INTO ticket_orders
       (event_id, family_id, member_qty, guest_qty, amount_cents, status, expires_at)
       VALUES (?, ?, ?, ?, ?, 'pending', ?)`, [id, family, memberQty, guestQty, amount, expiryUtc]);
@@ -160,16 +444,128 @@ router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Solo administración, tras verificar realmente la transferencia. El importe
+// facilitado es una precondición, no permite editar el precio del pedido.
+router.post('/admin/events/:id/orders/:orderId/verify-manual/v1', privateNoStore, requireAdmin, route(async (req, res) => {
+  const id = positiveId(req.params.id), orderId = positiveId(req.params.orderId), adminId = positiveId(req.session.userId);
+  if (positiveId(req.get('X-Expected-User-Id')) !== adminId) throw sessionChanged();
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['amountCents', 'reference'].includes(k))) throw new HttpError(400, 'Datos de verificación no válidos.');
+  const amountCents = integer(body.amountCents, 'El importe', 1, MAX_QUANTITY);
+  const reference = text(body.reference, 'La referencia', 255, true);
+  const replay = await transaction(db, async conn => {
+    await lockEvent(conn, id, false);
+    const [owners] = await conn.execute('SELECT family_id FROM ticket_orders WHERE id = ? AND event_id = ?', [orderId, id]);
+    if (owners.length !== 1) throw new HttpError(404, 'Pedido no encontrado.');
+    const family = positiveId(owners[0].family_id);
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+    if (families.length !== 1) throw new HttpError(409, 'La familia del pedido requiere revisión.');
+    const [admins] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [adminId]);
+    if (!admins[0] || !admins[0].active || admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== adminId) throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
+    const [rows] = await conn.execute(`SELECT t.id, t.event_id, t.family_id, t.member_qty, t.guest_qty, t.amount_cents, t.status,
+      t.expires_at, t.stripe_session_id, m.adult_qty, m.child_qty, m.member_price_cents, m.guest_price_cents, m.amount_cents AS snapshot_amount
+      FROM ticket_orders t JOIN event_manual_orders m ON m.order_id = t.id AND m.family_id = t.family_id
+      WHERE t.id = ? AND t.event_id = ? FOR UPDATE`, [orderId, id]);
+    const order = rows[0];
+    if (rows.length !== 1 || Number(order.family_id) !== family) throw new HttpError(404, 'Pedido manual no encontrado.');
+    const calculated = (Number(order.adult_qty) + Number(order.child_qty)) * Number(order.member_price_cents) + Number(order.guest_qty) * Number(order.guest_price_cents);
+    if (order.stripe_session_id != null || order.expires_at != null || Number(order.member_qty) !== Number(order.adult_qty) + Number(order.child_qty) ||
+        Number(order.amount_cents) !== Number(order.snapshot_amount) || calculated !== amountCents || Number(order.amount_cents) !== amountCents) {
+      throw new HttpError(409, 'El pedido o el importe no coinciden; requiere revisión manual.');
+    }
+    const [payments] = await conn.execute('SELECT id, amount_cents, provider, status, reference FROM payments WHERE ticket_order_id = ? FOR UPDATE', [orderId]);
+    if (order.status === 'paid') {
+      if (payments.length === 1 && payments[0].provider === 'manual' && payments[0].status === 'paid' &&
+          Number(payments[0].amount_cents) === amountCents && payments[0].reference === reference) return true;
+      throw new HttpError(409, 'El pedido ya fue procesado; revisa sus pagos.');
+    }
+    if (order.status !== 'pending' || payments.length) throw new HttpError(409, 'El pedido o sus pagos requieren revisión.');
+    if (!await claimManualBankReference(conn, reference, 'ticket_order', orderId)) throw new HttpError(409, 'Referencia bancaria no válida o ya imputada; requiere revisión especial, también si una transferencia cubre varios cargos.');
+    await conn.execute("INSERT INTO payments (family_id, ticket_order_id, amount_cents, provider, status, reference, paid_at) VALUES (?, ?, ?, 'manual', 'paid', ?, NOW())", [family, orderId, amountCents, reference]);
+    await conn.execute("UPDATE ticket_orders SET status = 'paid' WHERE id = ? AND status = 'pending'", [orderId]);
+    await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'ticket_manual_verified', 'ticket_order', ?, ?)", [adminId, String(orderId), JSON.stringify({ reference, amountCents })]);
+    return false;
+  }).catch(error => {
+    // transaction solo propaga el deadlock si confirmó el rollback. Otra
+    // operación concurrente puede haber prosperado: no afirmar ausencia de pago.
+    if (error?.code === 'ER_LOCK_DEADLOCK') throw new HttpError(409, 'La operación entró en conflicto; comprueba los pagos antes de repetir o solicita revisión.');
+    throw error;
+  });
+  res.json({ ok: true, orderId, status: 'paid', replay, warning: 'Usa el identificador de operación bancaria, no el concepto. Referencias diferentes pueden corresponder a la misma transferencia; compruébalo manualmente.' });
+}));
+
+// Ninguna tarea automática caduca los pedidos manuales: solo administración
+// puede cancelar tras confirmar expresamente que no existe pago recibido.
+router.post('/admin/events/:id/orders/:orderId/cancel-manual/v1', privateNoStore, requireAdmin, route(async (req, res) => {
+  const id = positiveId(req.params.id), orderId = positiveId(req.params.orderId), adminId = positiveId(req.session.userId), body = req.body;
+  if (positiveId(req.get('X-Expected-User-Id')) !== adminId) throw sessionChanged();
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['reason', 'confirmNoPayment', 'confirmProofNoPayment'].includes(k)) || body.confirmNoPayment !== true ||
+      (body.confirmProofNoPayment !== undefined && typeof body.confirmProofNoPayment !== 'boolean')) throw new HttpError(400, 'Confirma que no se ha recibido ningún pago.');
+  const reason = text(body.reason, 'El motivo', 255, true);
+  const replay = await transaction(db, async conn => {
+    await lockEvent(conn, id, false);
+    const [owners] = await conn.execute('SELECT family_id FROM ticket_orders WHERE id = ? AND event_id = ?', [orderId, id]);
+    if (owners.length !== 1) throw new HttpError(404, 'Pedido no encontrado.');
+    const family = positiveId(owners[0].family_id);
+    const [families] = await conn.execute('SELECT id, status FROM families WHERE id = ? FOR UPDATE', [family]);
+    if (families.length !== 1) throw new HttpError(409, 'La familia del pedido requiere revisión.');
+    const [admins] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [adminId]);
+    if (!admins[0] || !admins[0].active || admins[0].role !== 'admin' || req.session.role !== 'admin' || Number(req.session.userId) !== adminId) throw new HttpError(403, 'La cuenta administradora ya no está disponible.');
+    const [rows] = await conn.execute(`SELECT t.id, t.family_id, t.status, t.expires_at, t.stripe_session_id
+      FROM ticket_orders t JOIN event_manual_orders m ON m.order_id = t.id AND m.family_id = t.family_id
+      WHERE t.id = ? AND t.event_id = ? FOR UPDATE`, [orderId, id]);
+    const order = rows[0];
+    if (rows.length !== 1 || Number(order.family_id) !== family) throw new HttpError(404, 'Pedido manual no encontrado.');
+    if (order.expires_at != null || order.stripe_session_id != null) throw new HttpError(409, 'El pedido requiere revisión manual.');
+    const [payments] = await conn.execute('SELECT id FROM payments WHERE ticket_order_id = ? FOR UPDATE', [orderId]);
+    if (payments.length) throw new HttpError(409, 'El pedido tiene pagos registrados y requiere revisión.');
+    if (order.status === 'cancelled') return true;
+    if (order.status !== 'pending') throw new HttpError(409, 'Solo se pueden cancelar pedidos manuales pendientes.');
+    // Incluye justificantes familiares sin destino: no se puede descartar que
+    // correspondan a este pedido. La familia bloqueada serializa las subidas.
+    const [proofs] = await conn.execute(`SELECT p.id FROM transfer_proofs p
+      LEFT JOIN transfer_proof_payment_links l ON l.proof_id = p.id AND l.family_id = p.family_id
+      WHERE p.family_id = ? AND (l.ticket_order_id = ? OR l.proof_id IS NULL) LIMIT 1 FOR UPDATE`, [family, orderId]);
+    if (proofs.length && body.confirmProofNoPayment !== true) throw new HttpError(409, 'Hay un justificante vinculado o sin destino. Comprueba que el dinero no llegó y confirma expresamente confirmProofNoPayment. Un pago tardío requiere revisión y posible reembolso, sin garantía de plaza.');
+    await conn.execute("UPDATE ticket_orders SET status = 'cancelled' WHERE id = ? AND status = 'pending'", [orderId]);
+    await conn.execute("INSERT INTO audit_log (user_id, action, entity_type, entity_id, details) VALUES (?, 'ticket_manual_cancelled', 'ticket_order', ?, ?)", [adminId, String(orderId), JSON.stringify({ reason, confirmNoPayment: true, proofPresent: proofs.length > 0, confirmProofNoPayment: proofs.length > 0 ? true : undefined })]);
+    return false;
+  });
+  res.json({ ok: true, orderId, status: 'cancelled', replay, warning: 'Un pago tardío o de un pedido cancelado requiere revisión y posible reembolso; no garantiza plaza.' });
+}));
+
 router.get('/admin/events/:id/attendees', requireAdmin, route(async (req, res) => {
   const id = positiveId(req.params.id);
   const [events] = await db.execute('SELECT id FROM events WHERE id = ?', [id]);
   if (!events[0]) throw new HttpError(404, 'Evento no encontrado.');
-  const [rsvps] = await db.execute(`SELECT r.*, f.address, f.phone,
-    (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
-    FROM event_rsvps r JOIN families f ON f.id = r.family_id WHERE r.event_id = ? ORDER BY r.created_at DESC`, [id]);
-  const [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
-    (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
-    FROM ticket_orders t JOIN families f ON f.id = t.family_id WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
+  let rsvps;
+  try {
+    [rsvps] = await db.execute(`SELECT r.*, f.address, f.phone,
+      d.adult_qty AS adultQty, d.child_qty AS childQty, d.guest_qty AS guestQty,
+      (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
+      FROM event_rsvps r JOIN families f ON f.id = r.family_id
+      LEFT JOIN event_rsvp_details d ON d.rsvp_id = r.id AND r.attending = 1
+      WHERE r.event_id = ? ORDER BY r.created_at DESC`, [id]);
+  } catch (error) {
+    if (!missingAttendanceTable(error)) throw error;
+    [rsvps] = await db.execute(`SELECT r.*, f.address, f.phone, NULL AS adultQty, NULL AS childQty, NULL AS guestQty,
+      (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
+      FROM event_rsvps r JOIN families f ON f.id = r.family_id WHERE r.event_id = ? ORDER BY r.created_at DESC`, [id]);
+  }
+  let orders;
+  try {
+    [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
+      m.adult_qty AS adultQty, m.child_qty AS childQty, m.member_price_cents AS memberPriceCents,
+      m.guest_price_cents AS guestPriceCents, CASE WHEN m.order_id IS NULL THEN NULL ELSE 'manual' END AS orderMethod,
+      (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
+      FROM ticket_orders t JOIN families f ON f.id = t.family_id LEFT JOIN event_manual_orders m ON m.order_id = t.id
+      WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
+  } catch (error) {
+    if (!(error?.code === 'ER_NO_SUCH_TABLE' && /^Table '[^']+\.event_manual_orders' doesn't exist$/i.test(error.sqlMessage || ''))) throw error;
+    [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
+      (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
+      FROM ticket_orders t JOIN families f ON f.id = t.family_id WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
+  }
   res.json({ ok: true, rsvps, orders });
 }));
 

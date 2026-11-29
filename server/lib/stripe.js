@@ -1,10 +1,36 @@
 import Stripe from 'stripe';
+import { randomBytes } from 'node:crypto';
+import db from './db.js';
 
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
   }
+}
+
+// Solo para pruebas intencionales: NODE_ENV=test, STRIPE_ENABLE_ISOLATED_TESTS=true
+// y DATABASE_URL mysql://...@127.0.0.1[:puerto]/stripe_test_<nombre> sin
+// parámetros ni fragmento. Debe ser un motor local aislado con datos sintéticos.
+// Comprobamos también el destino efectivo del pool creado al arrancar: cambiar
+// DATABASE_URL después NO cambia el pool. Una IP de loopback no demuestra por sí
+// sola aislamiento: un túnel/proxy local o una BD operativa local la invalidan.
+// El operador debe asegurar que no existen y que los datos son ficticios.
+function isolatedTestDatabase() {
+  const raw = process.env.DATABASE_URL;
+  if (!raw || /\s/.test(raw) || !/^mysql:\/\/[^/?#]+@127\.0\.0\.1(?::\d{1,5})?\/stripe_test_[a-z0-9_]+$/.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    const config = db.pool?.config?.connectionConfig;
+    const port = url.port ? Number(url.port) : 3306;
+    return url.protocol === 'mysql:' && url.hostname === '127.0.0.1' &&
+      Boolean(url.username) && Boolean(url.password) && port > 0 && port <= 65535 &&
+      config?.host === '127.0.0.1' && config.port === port &&
+      config.database === url.pathname.slice(1) &&
+      config.user === decodeURIComponent(url.username) &&
+      config.password === decodeURIComponent(url.password) &&
+      !config.socketPath && !config.stream;
+  } catch { return false; }
 }
 
 // No se toman URLs de redirección de Host ni de cabeceras suministradas por el cliente.
@@ -18,8 +44,14 @@ export function stripeConfig() {
   if (process.env.NODE_ENV === 'production') {
     throw new HttpError(503, 'Stripe está deshabilitado en producción. Las pruebas requieren una instalación y una base de datos aisladas.');
   }
+  if (process.env.NODE_ENV !== 'test' || process.env.STRIPE_ENABLE_ISOLATED_TESTS !== 'true' || !isolatedTestDatabase()) {
+    throw new HttpError(503, 'Stripe está deshabilitado: solo se permite en pruebas explícitas con una base de datos local sintética y aislada.');
+  }
   if (!secret || !webhookSecret || !rawOrigin) {
     throw new HttpError(503, 'Stripe no está configurado; no se puede iniciar el pago.');
+  }
+  if (!/^whsec_[^\s]+$/.test(webhookSecret)) {
+    throw new HttpError(503, 'El secreto del webhook de Stripe no está configurado correctamente.');
   }
   let url;
   try { url = new URL(rawOrigin); } catch { throw new HttpError(503, 'APP_ORIGIN no es válido.'); }
@@ -29,6 +61,12 @@ export function stripeConfig() {
     throw new HttpError(503, 'APP_ORIGIN debe ser un origen HTTPS explícito sin ruta.');
   }
   return { stripe: new Stripe(secret), webhookSecret, origin: url.origin };
+}
+
+// Ejecutar antes de requireUser, que puede destruir una sesión inválida.
+export function requireStripeConfig(_req, res, next) {
+  try { stripeConfig(); return next(); }
+  catch (error) { return sendError(res, error); }
 }
 
 export function positiveId(value) {
@@ -92,15 +130,30 @@ export function parseEventDate(value) {
 
 export async function transaction(pool, fn) {
   const connection = await pool.getConnection();
+  let begun = false, commitStarted = false, destroy = false;
   try {
     await connection.beginTransaction();
+    begun = true;
     const result = await fn(connection);
+    commitStarted = true;
     await connection.commit();
     return result;
   } catch (error) {
-    try { await connection.rollback(); } catch { /* conservar el error original */ }
+    if (!begun || commitStarted) {
+      // BEGIN o COMMIT pueden haberse aplicado aunque se haya perdido la
+      // respuesta. No reutilizar la conexión ni afirmar que se ha revertido.
+      destroy = true;
+      throw new HttpError(503, 'El resultado es incierto; no repitas la operación y consulta con administración.');
+    }
+    try { await connection.rollback(); } catch {
+      destroy = true;
+      throw new HttpError(503, 'El resultado es incierto; no repitas la operación y consulta con administración.');
+    }
     throw error;
-  } finally { connection.release(); }
+  } finally {
+    if (destroy) { try { connection.destroy(); } catch { /* sin detalles de conexión */ } }
+    else { try { connection.release(); } catch { try { connection.destroy(); } catch {} } }
+  }
 }
 
 export function sendError(res, error) {
@@ -118,4 +171,23 @@ export function route(handler) {
 
 export function stripeId(value) {
   return typeof value === 'string' ? value : (value && typeof value.id === 'string' ? value.id : null);
+}
+
+// La referencia no incluye datos personales. Guardarla en BD antes de Stripe y
+// no volver a crear un Checkout cuando una operación quede incierta.
+export function createCheckoutReference() {
+  return randomBytes(32).toString('base64url');
+}
+
+export function isCheckoutReference(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+export function validCheckoutUrl(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'checkout.stripe.com' &&
+      !url.username && !url.password && !url.port;
+  } catch { return false; }
 }

@@ -1,14 +1,11 @@
 import { Router } from 'express';
 import db from '../lib/db.js';
 import { requireUser } from '../lib/auth.js';
-import { HttpError, madridDateTime, positiveId, route, sendError, stripeConfig, stripeId, transaction } from '../lib/stripe.js';
-import { SUBSCRIPTION_CONSENT_TEXT, SUBSCRIPTION_CONSENT_VERSION, nextTrialEnd, subscriptionCheckoutParams, annualInvoiceYear } from '../lib/subscriptions.js';
+import { HttpError, createCheckoutReference, isCheckoutReference, madridDateTime, positiveId, requireStripeConfig, route, sendError, stripeConfig, stripeId, transaction, validCheckoutUrl } from '../lib/stripe.js';
+import { ANNUAL_CARD_CENTS, SUBSCRIPTION_CONSENT_VERSION } from '../lib/subscriptions.js';
 
 const router = Router();
 const MAX_STRIPE_AMOUNT = 99999999;
-// No retirar hasta integrar el bloqueo familiar en el registro de pago manual,
-// desplegar la migración y probar TODOS los casos de concurrencia y webhooks.
-const SUBSCRIPTIONS_READY = false;
 
 function familyId(req) {
   if (!req.session.familyId) throw new HttpError(403, 'No tienes una unidad familiar asociada.');
@@ -33,11 +30,6 @@ function validCharge(charge, timestamp = Date.now()) {
     charge.due_date_iso === `${year}-01-01` && madridDateTime(new Date(timestamp)).slice(0, 10) >= charge.due_date_iso;
 }
 
-function exactAnnualInvoice(invoice, charge) {
-  const subscription = stripeId(invoice.subscription) || stripeId(invoice.parent?.subscription_details?.subscription);
-  return annualInvoiceYear(invoice, subscription) === Number(charge.year);
-}
-
 export function validateSubscriptionConsent(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || body.consent !== true) {
     throw new HttpError(400, 'Debes autorizar expresamente el cobro anual mediante la casilla de consentimiento.');
@@ -47,58 +39,86 @@ export function validateSubscriptionConsent(body) {
   }
 }
 
-router.post('/member/charges/:id/checkout', requireUser, route(async (req, res) => {
-  const id = positiveId(req.params.id);
-  const family = familyId(req);
+// El endpoint solo es alcanzable bajo stripeConfig: actualmente prueba local
+// aislada; producción/live siguen cerrados. Nunca se repite una creación incierta.
+router.post('/member/charges/:id/checkout', requireStripeConfig, requireUser, route(async (req, res) => {
+  const id = positiveId(req.params.id), family = familyId(req), user = positiveId(req.session.userId);
+  const role = req.session.role;
+  if (role !== 'member') throw new HttpError(403, 'Se requiere una cuenta de socio.');
   const { stripe, origin } = stripeConfig();
+  const expiresAt = Math.floor(Date.now() / 1000) + 35 * 60;
+  const reference = createCheckoutReference();
   const state = await transaction(db, async conn => {
     const f = await familyLock(conn, family);
     if (f.status !== 'active') throw new HttpError(403, 'La unidad familiar debe estar activa.');
+    if (positiveId(req.get('X-Expected-User-Id')) !== user || positiveId(req.get('X-Expected-Family-Id')) !== family) {
+      throw new HttpError(409, 'La cuenta o la familia ha cambiado; actualiza la página.');
+    }
+    const [users] = await conn.execute('SELECT id, family_id, role, active FROM users WHERE id = ? FOR UPDATE', [user]);
+    const account = users[0];
+    if (!account || Number(account.id) !== user || Number(account.family_id) !== family ||
+        account.role !== role || !Number(account.active) || Number(req.session.userId) !== user ||
+        Number(req.session.familyId) !== family || req.session.role !== role) {
+      throw new HttpError(409, 'La cuenta o la familia ha cambiado; actualiza la página.');
+    }
     const charge = await chargeLock(conn, id);
     if (!charge || Number(charge.family_id) !== family) throw new HttpError(404, 'Cuota o cargo no encontrado.');
-    if (charge.kind === 'annual' && f.stripe_subscription_id) throw new HttpError(409, 'Esta familia tiene una suscripción Stripe asociada; consulta con administración antes de pagar otra vez.');
-    if (charge.kind === 'annual') {
-      // La tabla puede no existir antes de aplicar la migración adicional; en tal
-      // caso no puede haber intentos de este sistema. Cualquier otro error falla cerrado.
-      let attempts;
-      try { [attempts] = await conn.execute('SELECT id FROM subscription_attempts WHERE family_id = ? FOR UPDATE', [family]); }
-      catch (error) { if (error?.code !== 'ER_NO_SUCH_TABLE' || SUBSCRIPTIONS_READY) throw error; attempts = []; }
-      if (attempts.length) throw new HttpError(409, 'Existe un intento de suscripción que debe revisar administración antes de pagar otra cuota anual.');
+    if (Number(madridDateTime().slice(0, 4)) < 2027 || !validCharge(charge)) {
+      throw new HttpError(409, 'El cargo no puede cobrarse: revisa el año, la fecha y el importe con administración.');
     }
     if (charge.status !== 'pending') throw new HttpError(409, 'Este cargo no está pendiente de pago.');
-    if (!validCharge(charge)) throw new HttpError(409, 'Esta cuota anual no puede cobrarse: revisa su año, fecha o importe con administración.');
-    const amount = Number(charge.amount_cents);
+    if (charge.kind === 'annual' && f.stripe_subscription_id) throw new HttpError(409, 'Existe una suscripción asociada; consulta con administración.');
+    // Bloqueo familiar común con el protocolo manual. Si una de estas tablas
+    // falta, se falla cerrado: nunca inferir que no hay intentos anteriores.
+    const [subs] = await conn.execute('SELECT id FROM subscription_attempts WHERE family_id = ? FOR UPDATE', [family]);
+    const [manual] = await conn.execute('SELECT id, charge_id, mode, state, stripe_subscription_id FROM stripe_manual_intents WHERE family_id = ? OR charge_id = ? FOR UPDATE', [family, id]);
+    const [payments] = await conn.execute("SELECT id FROM payments WHERE (family_id = ? AND status IN ('pending','needs_review')) OR charge_id = ? FOR UPDATE", [family, id]);
+    if (subs.length || payments.length || manual.some(m => Number(m.charge_id) === id ||
+        ['open', 'needs_review'].includes(m.state) || m.stripe_subscription_id != null ||
+        (m.mode === 'subscription' && m.state === 'reconciled'))) {
+      throw new HttpError(409, 'Existe un intento o pago que administración debe conciliar antes de repetir.');
+    }
+    const amount = charge.kind === 'annual' ? ANNUAL_CARD_CENTS : Number(charge.amount_cents);
     if (!Number.isSafeInteger(amount) || amount < 50 || amount > MAX_STRIPE_AMOUNT) throw new HttpError(400, 'El importe no permite un pago con tarjeta.');
-    const [pending] = await conn.execute("SELECT id, stripe_session_id, status FROM payments WHERE charge_id = ? AND provider = 'stripe' AND status IN ('pending', 'paid', 'needs_review') ORDER BY (status = 'needs_review') DESC, (status = 'paid') DESC, id DESC FOR UPDATE", [id]);
-    if (pending.some(p => p.status !== 'pending')) throw new HttpError(409, 'Existe un pago que debe conciliar administración antes de volver a cobrar este cargo.');
-    if (pending.length) return { existing: pending[0] };
-    const [result] = await conn.execute("INSERT INTO payments (family_id, charge_id, amount_cents, provider, status) VALUES (?, ?, ?, 'stripe', 'pending')", [family, id, amount]);
-    return { paymentId: Number(result.insertId), amount, description: charge.description };
+    const [payment] = await conn.execute("INSERT INTO payments (family_id, charge_id, amount_cents, provider, status) VALUES (?, ?, ?, 'stripe', 'pending')", [family, id, amount]);
+    const paymentId = positiveId(payment.insertId);
+    const [attempt] = await conn.execute(`INSERT INTO stripe_checkout_v2_attempts
+      (reference, environment, family_id, user_id, charge_id, payment_id, mode, expected_cents, currency, state, session_expires_at, created_at_utc, updated_at_utc)
+      VALUES (?, 'test', ?, ?, ?, ?, 'payment', ?, 'eur', 'created', ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())`,
+    [reference, family, user, id, paymentId, amount, expiresAt]);
+    return { attemptId: positiveId(attempt.insertId), paymentId, amount, description: charge.description };
   });
-  if (state.existing) {
-    if (!state.existing.stripe_session_id) throw new HttpError(409, 'Hay un intento de pago sin confirmar; administración debe conciliarlo antes de iniciar otro.');
-    let existing;
-    try { existing = await stripe.checkout.sessions.retrieve(state.existing.stripe_session_id); }
-    catch { throw new HttpError(502, 'No se pudo comprobar el intento de pago anterior.'); }
-    if (existing.status === 'open' && existing.url) return res.json({ ok: true, url: existing.url });
-    throw new HttpError(409, 'Hay un intento pendiente de confirmación. Espera al webhook o consulta con administración.');
-  }
-  const meta = { kind: 'charge', payment_id: String(state.paymentId), charge_id: String(id), family_id: String(family) };
+  const meta = { kind: 'charge_v2', attempt_id: String(state.attemptId), payment_id: String(state.paymentId),
+    charge_id: String(id), family_id: String(family), reference };
   let session;
   try {
     session = await stripe.checkout.sessions.create({
-      mode: 'payment', payment_method_types: ['card'], expires_at: Math.floor(Date.now() / 1000) + 35 * 60,
-      client_reference_id: `charge-payment:${state.paymentId}`, metadata: meta, payment_intent_data: { metadata: meta },
-      line_items: [{ price_data: { currency: 'eur', unit_amount: state.amount, product_data: { name: String(state.description).slice(0, 120) || 'Cuota de la asociación' } }, quantity: 1 }],
+      mode: 'payment', payment_method_types: ['card'], expires_at: expiresAt,
+      client_reference_id: reference, metadata: meta, payment_intent_data: { metadata: meta },
+      line_items: [{ price_data: { currency: 'eur', unit_amount: state.amount,
+        product_data: { name: String(state.description).slice(0, 120) || 'Cuota de la asociación' } }, quantity: 1 }],
       success_url: `${origin}/socios/cuotas?checkout=return`, cancel_url: `${origin}/socios/cuotas?checkout=cancel`,
-    }, { idempotencyKey: `charge-payment-${state.paymentId}` });
+    }, { idempotencyKey: `charge-v2-${reference}`, maxNetworkRetries: 0 });
   } catch (error) {
-    // No liberar una operación incierta: Stripe podría haberla recibido y enviará el webhook.
-    console.error('No se pudo iniciar el pago de cuota:', error?.type || error?.code || 'desconocido');
-    throw new HttpError(502, 'No se pudo iniciar el pago. Si no se confirma, administración deberá conciliar el intento antes de repetirlo.');
+    console.error('Resultado incierto al iniciar Checkout:', error?.type || error?.code || 'desconocido');
+    throw new HttpError(502, 'El resultado es incierto. No repitas el pago; consulta con administración.');
   }
-  if (!session?.id || !session.url) throw new HttpError(502, 'Stripe no devolvió una sesión válida; administración debe conciliar el intento.');
-  await db.execute('UPDATE payments SET stripe_session_id = COALESCE(stripe_session_id, ?) WHERE id = ? AND (stripe_session_id IS NULL OR stripe_session_id = ?)', [session.id, state.paymentId, session.id]);
+  if (!session || !/^cs_test_[A-Za-z0-9]+$/.test(session.id || '') || !validCheckoutUrl(session.url) ||
+      session.livemode !== false || session.mode !== 'payment' || session.status !== 'open' ||
+      session.client_reference_id !== reference || session.currency !== 'eur' || session.amount_total !== state.amount ||
+      Object.entries(meta).some(([key, value]) => session.metadata?.[key] !== value)) {
+    throw new HttpError(502, 'No se pudo verificar la sesión; administración debe conciliarla antes de repetir.');
+  }
+  await transaction(db, async conn => {
+    await familyLock(conn, family);
+    await chargeLock(conn, id);
+    const [saved] = await conn.execute(`UPDATE stripe_checkout_v2_attempts SET stripe_session_id = ?, state = 'open', updated_at_utc = UTC_TIMESTAMP()
+      WHERE id = ? AND family_id = ? AND charge_id = ? AND payment_id = ? AND reference = ? AND state = 'created' AND stripe_session_id IS NULL`,
+    [session.id, state.attemptId, family, id, state.paymentId, reference]);
+    if (saved.affectedRows !== 1) throw new HttpError(409, 'La sesión está en conciliación; no repitas el pago.');
+    const [savedPayment] = await conn.execute("UPDATE payments SET stripe_session_id = ? WHERE id = ? AND family_id = ? AND charge_id = ? AND status = 'pending' AND stripe_session_id IS NULL", [session.id, state.paymentId, family, id]);
+    if (savedPayment.affectedRows !== 1) throw new HttpError(409, 'El pago está en conciliación; no repitas el pago.');
+  });
   res.json({ ok: true, url: session.url });
 }));
 
@@ -107,81 +127,16 @@ router.get('/member/card/status', requireUser, (_req, res) => {
   // suscripción puede marcar cuotas y métodos de pago en la base operativa.
   // La bandera STRIPE_ENABLE_TEST_SUBSCRIPTIONS por sí sola no resuelve esto.
   res.set('Cache-Control', 'private, no-store');
-  res.json({ ok: true, enabledTest: false, consentText: SUBSCRIPTION_CONSENT_TEXT, consentVersion: SUBSCRIPTION_CONSENT_VERSION });
+  res.json({
+    ok: true, enabledTest: false, consentText: null, consentVersion: null,
+    message: 'La suscripción anual con tarjeta no está disponible. No se puede aceptar consentimiento ni activar cobros recurrentes.',
+  });
 });
 
-router.post('/member/card/setup', requireUser, route(async (req, res) => {
-  if (!SUBSCRIPTIONS_READY || process.env.STRIPE_ENABLE_TEST_SUBSCRIPTIONS !== 'true') {
-    throw new HttpError(503, 'El cobro periódico con tarjeta aún no está disponible. No se ha registrado consentimiento ni se ha configurado ningún cobro.');
-  }
-  validateSubscriptionConsent(req.body);
-  // El prefijo valida el formato, no demuestra que el endpoint sea de pruebas;
-  // la comprobación livemode=false del webhook sigue siendo obligatoria.
-  if (!/^whsec_[^\s]+$/.test(process.env.STRIPE_WEBHOOK_SECRET || '')) {
-    throw new HttpError(503, 'El webhook de Stripe no está configurado correctamente.');
-  }
-  const family = familyId(req);
-  const user = positiveId(req.session.userId);
-  const { stripe, origin } = stripeConfig();
-  const now = new Date();
-  const trialEnd = nextTrialEnd(now);
-  if (trialEnd == null) throw new HttpError(409, 'Faltan 72 horas o menos para el siguiente cobro. Espera a enero para activar la suscripción.');
-  const currentYear = Number(madridDateTime(now).slice(0, 4));
-  const expiresAt = Math.floor(now.getTime() / 1000) + 60 * 60;
-  const state = await transaction(db, async conn => {
-    const f = await familyLock(conn, family);
-    if (f.status !== 'active') throw new HttpError(403, 'La unidad familiar debe estar activa.');
-    const [users] = await conn.execute('SELECT id FROM users WHERE id = ? AND family_id = ? AND active = TRUE FOR UPDATE', [user, family]);
-    if (!users.length) throw new HttpError(403, 'La cuenta no pertenece a esta familia.');
-    const [attempts] = await conn.execute('SELECT * FROM subscription_attempts WHERE family_id = ? FOR UPDATE', [family]);
-    if (attempts.length) return { existing: attempts[0] };
-    if (f.stripe_subscription_id || f.stripe_customer_id) throw new HttpError(409, 'Hay datos de Stripe existentes; administración debe revisarlos antes de continuar.');
-    if (currentYear >= 2027) {
-      const [charges] = await conn.execute("SELECT *, DATE_FORMAT(due_date, '%Y-%m-%d') AS due_date_iso FROM charges WHERE family_id = ? AND year = ? FOR UPDATE", [family, currentYear]);
-      const charge = charges[0];
-      if (!charge || charge.kind !== 'annual' || charge.status !== 'paid' || !validCharge(charge, now.getTime())) {
-        throw new HttpError(409, 'Antes de activar el cobro automático, debe estar abonada y registrada la cuota anual del año en curso.');
-      }
-      const [payments] = await conn.execute("SELECT id FROM payments WHERE charge_id = ? AND provider = 'stripe' AND status IN ('pending', 'needs_review') FOR UPDATE", [charge.id]);
-      if (payments.length) throw new HttpError(409, 'Hay un intento de pago que administración debe conciliar antes de continuar.');
-    }
-    const [result] = await conn.execute(`INSERT INTO subscription_attempts
-      (family_id, user_id, consent_version, consent_text, consented_at_utc, trial_end, session_expires_at, state, created_at_utc, updated_at_utc)
-      VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, 'created', UTC_TIMESTAMP(), UTC_TIMESTAMP())`,
-      [family, user, SUBSCRIPTION_CONSENT_VERSION, SUBSCRIPTION_CONSENT_TEXT, trialEnd, expiresAt]);
-    return { id: Number(result.insertId) };
-  });
-  if (state.existing) {
-    const a = state.existing;
-    if (a.state !== 'open' || !a.stripe_session_id || Number(a.session_expires_at) <= Math.floor(Date.now() / 1000)) {
-      throw new HttpError(409, 'Ya existe un intento o suscripción; administración debe revisar su estado antes de continuar.');
-    }
-    let existing;
-    try { existing = await stripe.checkout.sessions.retrieve(a.stripe_session_id); }
-    catch { throw new HttpError(502, 'No se pudo comprobar el intento existente; administración debe revisarlo.'); }
-    if (existing.id === a.stripe_session_id && existing.mode === 'subscription' && existing.status === 'open' && existing.url &&
-        existing.metadata?.attempt_id === String(a.id) && existing.metadata?.family_id === String(family) && existing.expires_at > Math.floor(Date.now() / 1000)) {
-      return res.json({ ok: true, url: existing.url });
-    }
-    throw new HttpError(409, 'La sesión ya no está abierta; espera el webhook o consulta con administración.');
-  }
-  let session;
-  try {
-    session = await stripe.checkout.sessions.create(subscriptionCheckoutParams({ attemptId: state.id, familyId: family, trialEnd, expiresAt, origin }),
-      { idempotencyKey: `annual-subscription-attempt-${state.id}`, maxNetworkRetries: 0 });
-  } catch (error) {
-    // No volver a llamar a create, tampoco pasadas 24 h; el resultado puede ser incierto.
-    console.error('No se pudo iniciar la suscripción:', error?.type || error?.code || 'desconocido');
-    throw new HttpError(502, 'El resultado del intento es incierto. Administración debe revisarlo; no inicies otra sesión.');
-  }
-  if (!session?.id || !session.url || session.mode !== 'subscription' || session.status !== 'open') {
-    throw new HttpError(502, 'La sesión no pudo verificarse. Administración debe revisar el intento.');
-  }
-  // La respuesta de creación nunca asigna customer ni subscription a la familia.
-  const [saved] = await db.execute(`UPDATE subscription_attempts SET stripe_session_id = ?, state = 'open', updated_at_utc = UTC_TIMESTAMP()
-    WHERE id = ? AND state = 'created' AND (stripe_session_id IS NULL OR stripe_session_id = ?)`, [session.id, state.id, session.id]);
-  if (saved.affectedRows !== 1) throw new HttpError(409, 'La sesión está en conciliación; espera al webhook o contacta con administración.');
-  res.json({ ok: true, url: session.url });
+// El antiguo prototipo cobraba 20 € en enero y es incompatible con la
+// autorización actual. No conserva consentimiento ni llama a Stripe.
+router.post('/member/card/setup', requireStripeConfig, requireUser, route(async () => {
+  throw new HttpError(503, 'El cobro periódico con tarjeta aún no está disponible. No se ha registrado consentimiento ni se ha configurado ningún cobro.');
 }));
 
 // Un único pago puede aparecer en eventos diferentes: sesión, PaymentIntent y factura.
@@ -298,6 +253,8 @@ async function chargeCheckout(conn, s, type) {
   const f = await familyLock(conn, family);
   const charge = await chargeLock(conn, chargeId);
   if (!charge || Number(charge.family_id) !== family) throw new Error('La sesión no corresponde al cargo');
+  // La versión previa no corresponde al precio autorizado para tarjeta.
+  if (charge.kind === 'annual') throw new Error('Cuota anual heredada requiere conciliación');
   const existing = await paymentRow(conn, { id: payment, session: s.id });
   if (!existing || Number(existing.id) !== payment || Number(existing.family_id) !== family || Number(existing.charge_id) !== chargeId || existing.provider !== 'stripe' ||
       (existing.stripe_session_id && existing.stripe_session_id !== s.id)) throw new Error('La sesión no corresponde al intento de pago');
@@ -318,6 +275,111 @@ async function chargeCheckout(conn, s, type) {
   if (safe && record.status === 'paid') await conn.execute("UPDATE charges SET status = 'paid', paid_at = UTC_TIMESTAMP(), paid_reference = ? WHERE id = ? AND status = 'pending'", [intent, chargeId]);
 }
 
+// Función pura también utilizable por pruebas con snapshots sintéticos. El
+// webhook no se acredita por una redirección ni por metadata sin correlación.
+export function decideChargeV2(s, type, a, charge, payment, family, now = new Date()) {
+  const meta = s?.metadata || {};
+  const types = ['checkout.session.completed', 'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed', 'checkout.session.expired'];
+  if (!types.includes(type) || !a || !charge || !payment || !family ||
+      !isCheckoutReference(a.reference) || a.environment !== 'test' || a.mode !== 'payment' ||
+      !/^cs_test_[A-Za-z0-9]+$/.test(s?.id || '') || s.livemode !== false || s.mode !== 'payment' ||
+      s.client_reference_id !== a.reference || meta.kind !== 'charge_v2' || meta.reference !== a.reference ||
+      meta.attempt_id !== String(a.id) || meta.payment_id !== String(a.payment_id) ||
+      meta.charge_id !== String(a.charge_id) || meta.family_id !== String(a.family_id) ||
+      Number(charge.id) !== Number(a.charge_id) || Number(charge.family_id) !== Number(a.family_id) ||
+      Number(family.id) !== Number(a.family_id) || Number(payment.id) !== Number(a.payment_id) ||
+      Number(payment.family_id) !== Number(a.family_id) || Number(payment.charge_id) !== Number(a.charge_id) ||
+      payment.provider !== 'stripe' || (a.stripe_session_id && a.stripe_session_id !== s.id) ||
+      (payment.stripe_session_id && payment.stripe_session_id !== s.id)) {
+    throw new Error('Checkout no corresponde al intento persistido');
+  }
+  const unsuccessful = type === 'checkout.session.expired' || type === 'checkout.session.async_payment_failed';
+  if (unsuccessful && s.payment_status === 'paid') throw new Error('Resultado contradictorio');
+  if (!unsuccessful && s.status !== 'complete') throw new Error('Checkout no completo');
+  const intent = stripeId(s.payment_intent);
+  if (intent && !/^pi_[A-Za-z0-9_]+$/.test(intent)) throw new Error('PaymentIntent no válido');
+  if ((a.stripe_payment_intent_id && a.stripe_payment_intent_id !== intent) ||
+      (payment.stripe_payment_intent_id && payment.stripe_payment_intent_id !== intent)) throw new Error('PaymentIntent distinto');
+  if (unsuccessful) return { disposition: 'review', intent, state: type.endsWith('expired') ? 'expired' : 'failed' };
+  if (s.payment_status !== 'paid') return { disposition: 'pending', intent, state: 'open' };
+  if (!intent) throw new Error('Checkout pagado sin PaymentIntent');
+  const expected = Number(a.expected_cents);
+  const validCreated = Number.isSafeInteger(s.created) && s.created > 0 &&
+    Number.isFinite(now.getTime()) && s.created * 1000 <= now.getTime() + 60_000 &&
+    Number(madridDateTime(new Date(s.created * 1000)).slice(0, 4)) >= 2027;
+  const expectedCharge = charge.kind === 'annual' ? ANNUAL_CARD_CENTS : Number(charge.amount_cents);
+  const exact = a.currency === 'eur' && s.currency === 'eur' && Number.isSafeInteger(s.amount_total) &&
+    s.amount_total === expected && expected === expectedCharge && Number(payment.amount_cents) === expected &&
+    validCreated && validCharge(charge, s.created * 1000);
+  const duplicate = exact && a.state === 'paid' && payment.status === 'paid' && charge.status === 'paid';
+  if (duplicate) return { disposition: 'duplicate', intent, state: 'paid' };
+  const safe = exact && ['created', 'open'].includes(a.state) && payment.status === 'pending' &&
+    charge.status === 'pending' && family.status === 'active';
+  return { disposition: safe ? 'paid' : 'review', intent, state: safe ? 'paid' : 'needs_review' };
+}
+
+async function chargeCheckoutV2(conn, s, type) {
+  const family = metadataId(s.metadata?.family_id), chargeId = metadataId(s.metadata?.charge_id);
+  const attemptId = metadataId(s.metadata?.attempt_id), paymentId = metadataId(s.metadata?.payment_id);
+  const f = await familyLock(conn, family);
+  const charge = await chargeLock(conn, chargeId);
+  const [attempts] = await conn.execute('SELECT * FROM stripe_checkout_v2_attempts WHERE id = ? FOR UPDATE', [attemptId]);
+  const a = attempts[0];
+  const payment = await paymentRow(conn, { id: paymentId, session: s.id, intent: stripeId(s.payment_intent) });
+  const decision = decideChargeV2(s, type, a, charge, payment, f);
+  if (decision.disposition === 'duplicate') return;
+  // Un fallo anterior recibido tarde no revierte un pago ya conciliado, pero un
+  // segundo evento pagado contradictorio sí requiere revisión.
+  if (a.state === 'paid' && payment.status === 'paid' && s.payment_status !== 'paid') return;
+  const paymentStatus = decision.disposition === 'paid' ? 'paid' : decision.disposition === 'review' ? 'needs_review' : 'pending';
+  await conn.execute(`UPDATE stripe_checkout_v2_attempts SET stripe_session_id = COALESCE(stripe_session_id, ?),
+    stripe_payment_intent_id = COALESCE(stripe_payment_intent_id, ?), state = ?, updated_at_utc = UTC_TIMESTAMP() WHERE id = ?`,
+  [s.id, decision.intent, decision.state, attemptId]);
+  await conn.execute(`UPDATE payments SET stripe_session_id = COALESCE(stripe_session_id, ?),
+    stripe_payment_intent_id = COALESCE(stripe_payment_intent_id, ?), status = ?,
+    reference = ?, paid_at = CASE WHEN ? THEN COALESCE(paid_at, UTC_TIMESTAMP()) ELSE paid_at END WHERE id = ?`,
+  [s.id, decision.intent, paymentStatus, `Checkout ${s.id}`, decision.disposition === 'paid' ? 1 : 0, paymentId]);
+  if (decision.disposition === 'paid') {
+    const [updated] = await conn.execute("UPDATE charges SET status = 'paid', paid_at = UTC_TIMESTAMP(), paid_reference = ? WHERE id = ? AND status = 'pending'", [decision.intent, chargeId]);
+    if (updated.affectedRows !== 1) throw new Error('Cargo modificado durante la conciliación');
+  } else if (decision.disposition === 'review' && decision.intent) {
+    await conn.execute("UPDATE charges SET status = 'pending', paid_at = NULL, paid_reference = NULL WHERE id = ? AND status = 'paid' AND paid_reference = ?", [chargeId, decision.intent]);
+  }
+}
+
+// Conservador también para reembolsos parciales y disputas: no interpreta el
+// saldo pendiente, ni permite otro Checkout automáticamente. Un evento que no
+// se puede vincular se rechaza para no perderlo hasta que se investigue.
+async function chargeRiskV2(conn, object, type) {
+  const intent = stripeId(object.payment_intent);
+  if (!intent || !/^pi_[A-Za-z0-9_]+$/.test(intent)) throw new Error('Evento de riesgo sin PaymentIntent vinculable');
+  const ref = object.metadata?.kind === 'charge_v2' && isCheckoutReference(object.metadata.reference)
+    ? object.metadata.reference : null;
+  const [found] = await conn.execute(`SELECT id, family_id, charge_id FROM stripe_checkout_v2_attempts
+    WHERE stripe_payment_intent_id = ? OR (reference = ? AND ? IS NOT NULL)`, [intent, ref, ref]);
+  if (found.length !== 1) throw new Error('Evento de riesgo sin intento inequívoco');
+  const { id, family_id: family, charge_id: charge } = found[0];
+  await familyLock(conn, positiveId(family));
+  await chargeLock(conn, positiveId(charge));
+  const [rows] = await conn.execute('SELECT * FROM stripe_checkout_v2_attempts WHERE id = ? FOR UPDATE', [id]);
+  const a = rows[0];
+  if (!a || a.environment !== 'test' || a.mode !== 'payment' ||
+      (a.stripe_payment_intent_id && a.stripe_payment_intent_id !== intent) ||
+      (!a.stripe_payment_intent_id && a.reference !== ref)) throw new Error('Identificador de riesgo incompatible');
+  const payment = await paymentRow(conn, { id: Number(a.payment_id), intent });
+  if (!payment || payment.provider !== 'stripe' || Number(payment.family_id) !== Number(family) ||
+      Number(payment.charge_id) !== Number(charge) || Number(payment.id) !== Number(a.payment_id) ||
+      (payment.stripe_payment_intent_id && payment.stripe_payment_intent_id !== intent)) throw new Error('Pago de riesgo incompatible');
+  await conn.execute(`UPDATE stripe_checkout_v2_attempts SET stripe_payment_intent_id = COALESCE(stripe_payment_intent_id, ?),
+    state = 'needs_review', updated_at_utc = UTC_TIMESTAMP() WHERE id = ?`, [intent, id]);
+  await conn.execute(`UPDATE payments SET stripe_payment_intent_id = COALESCE(stripe_payment_intent_id, ?),
+    status = 'needs_review', reference = ? WHERE id = ?`, [intent, `Revisar ${type}: ${intent}`, a.payment_id]);
+  // La cuota no se da por saldada tras reembolso/disputa; la fila de pago
+  // bloquea cualquier nueva operación hasta revisión administrativa.
+  await conn.execute("UPDATE charges SET status = 'pending', paid_at = NULL, paid_reference = NULL WHERE id = ? AND status = 'paid' AND paid_reference = ?", [charge, intent]);
+}
+
 async function subscriptionAttemptLock(conn, family, attemptId) {
   const f = await familyLock(conn, family);
   const [rows] = await conn.execute('SELECT * FROM subscription_attempts WHERE id = ? AND family_id = ? FOR UPDATE', [attemptId, family]);
@@ -325,127 +387,20 @@ async function subscriptionAttemptLock(conn, family, attemptId) {
   return { f, a: rows[0] };
 }
 
-async function bindSubscription(conn, f, a, customer, subscription) {
-  if (!customer || !subscription || (f.stripe_customer_id && f.stripe_customer_id !== customer) ||
-      (f.stripe_subscription_id && f.stripe_subscription_id !== subscription) ||
-      (a.stripe_customer_id && a.stripe_customer_id !== customer) ||
-      (a.stripe_subscription_id && a.stripe_subscription_id !== subscription)) throw new Error('Identificadores de suscripción en conflicto');
-  // Solo se llama desde handlers cuyo cuerpo fue autenticado mediante firma de Stripe.
-  await conn.execute('UPDATE subscription_attempts SET stripe_customer_id = ?, stripe_subscription_id = ?, updated_at_utc = UTC_TIMESTAMP() WHERE id = ?', [customer, subscription, a.id]);
-  await conn.execute('UPDATE families SET stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?', [customer, subscription, f.id]);
-}
-
-async function subscriptionCheckout(conn, s, type) {
-  const family = metadataId(s.metadata?.family_id), id = metadataId(s.metadata?.attempt_id);
-  const { f, a } = await subscriptionAttemptLock(conn, family, id);
-  if (s.mode !== 'subscription' || s.client_reference_id !== `subscription-attempt:${id}` || !s.id ||
-      (a.stripe_session_id && a.stripe_session_id !== s.id)) throw new Error('Sesión de suscripción no corresponde al intento');
-  if (type === 'checkout.session.expired' || type === 'checkout.session.async_payment_failed') {
-    // Un evento tardío de expiración no puede deshacer una alta ya recibida.
-    await conn.execute(`UPDATE subscription_attempts SET stripe_session_id = COALESCE(stripe_session_id, ?),
-      state = CASE WHEN state IN ('created','open') THEN 'expired' ELSE state END, updated_at_utc = UTC_TIMESTAMP() WHERE id = ?`, [s.id, id]);
-    return;
+// Ninguna factura heredada se acredita automáticamente: el prototipo anterior
+// cobraba 20 € en enero. Eventos de otras aplicaciones se ignoran; los nuestros
+// retornan error para permitir reenvío/conciliación sin perder la evidencia.
+async function invoiceEvent(conn, invoice) {
+  const meta = invoice.parent?.subscription_details?.metadata || invoice.subscription_details?.metadata || {};
+  if (['annual_subscription', 'annual_subscription_v2'].includes(meta.kind)) {
+    throw new Error('Factura de suscripción pendiente de conciliación');
   }
-  if (s.status !== 'complete' || s.payment_method_collection !== 'always') throw new Error('Alta de suscripción incompleta');
-  const customer = stripeId(s.customer), subscription = stripeId(s.subscription);
-  await bindSubscription(conn, f, a, customer, subscription);
-  const next = a.state === 'cancelled' ? 'cancelled' : (f.status !== 'active' || ['expired', 'needs_review'].includes(a.state)) ? 'needs_review' : 'completed';
-  await conn.execute('UPDATE subscription_attempts SET stripe_session_id = COALESCE(stripe_session_id, ?), state = ?, updated_at_utc = UTC_TIMESTAMP() WHERE id = ?', [s.id, next, id]);
-  if (next === 'completed' && f.status === 'active') await conn.execute("UPDATE families SET payment_method = 'card' WHERE id = ?", [family]);
-}
-
-async function subscriptionInvoice(conn, invoice, type, metadata) {
-  if (type === 'invoice.paid' && invoice.amount_paid === 0) return; // factura de prueba: nunca ingreso
-  const family = metadataId(metadata.family_id), id = metadataId(metadata.attempt_id);
-  const { f, a } = await subscriptionAttemptLock(conn, family, id);
-  const customer = stripeId(invoice.customer);
-  const subscription = stripeId(invoice.subscription) || stripeId(invoice.parent?.subscription_details?.subscription);
-  // Si la factura llega antes del checkout, devolver error hace que Stripe la reenvíe.
-  // No reconocer éxito hasta que la asociación provenga del webhook de Checkout.
-  if (!customer || !subscription || !a.stripe_customer_id || !a.stripe_subscription_id ||
-      a.stripe_customer_id !== customer || a.stripe_subscription_id !== subscription ||
-      f.stripe_customer_id !== customer || f.stripe_subscription_id !== subscription) throw new Error('Factura aún sin asociación de suscripción verificada');
-  const invoiceId = stripeId(invoice);
-  if (!invoiceId) throw new Error('Factura Stripe sin identificador');
-  const paid = type === 'invoice.paid';
-  const paidAmount = amount(paid ? invoice.amount_paid : invoice.amount_due);
-  const intent = paid ? stripeId(invoice.payment_intent) : null;
-  const year = paid ? annualInvoiceYear(invoice, subscription) : null;
-  const currentYear = Number(madridDateTime(new Date()).slice(0, 4));
-  let charge = null;
-  if (year && year <= currentYear) {
-    const [rows] = await conn.execute("SELECT *, DATE_FORMAT(due_date, '%Y-%m-%d') AS due_date_iso FROM charges WHERE family_id = ? AND year = ? FOR UPDATE", [family, year]);
-    charge = rows[0] || null;
-    // El programador anual puede no haber arrancado aún cuando llega el webhook.
-    // Solo crear el año presente, tras validar la factura completa; nunca inventar años históricos.
-    if (!charge && year === currentYear && f.status === 'active' && a.state === 'completed' &&
-        Number(a.trial_end) <= Number(invoice.lines.data[0].period.start) && Date.now() >= invoice.lines.data[0].period.start * 1000) {
-      await conn.execute(`INSERT IGNORE INTO charges (family_id, kind, year, description, amount_cents, due_date, status)
-        VALUES (?, 'annual', ?, ?, 2000, ?, 'pending')`, [family, year, `Cuota anual ${year}`, `${year}-01-01`]);
-      const [created] = await conn.execute("SELECT *, DATE_FORMAT(due_date, '%Y-%m-%d') AS due_date_iso FROM charges WHERE family_id = ? AND year = ? FOR UPDATE", [family, year]);
-      charge = created[0] || null;
-    }
-  }
-  const previous = await paymentRow(conn, { invoice: invoiceId, intent });
-  const same = previous?.status === 'paid' && previous.stripe_invoice_id === invoiceId && charge &&
-    Number(previous.family_id) === family && Number(previous.charge_id) === Number(charge.id) && charge.status === 'paid';
-  const safe = paid && year && charge && charge.status === 'pending' && f.status === 'active' && a.state === 'completed' &&
-    Number(a.trial_end) <= Number(invoice.lines.data[0].period.start) && charge.kind === 'annual' &&
-    validCharge(charge, Date.now()) && Number(charge.amount_cents) === 2000;
-  const record = await savePayment(conn, { family, charge: charge ? Number(charge.id) : null, order: null, id: null, session: null,
-    intent, invoice: invoiceId, amount: paidAmount, status: paid ? (safe || same ? 'paid' : 'needs_review') : 'failed',
-    reference: `${paid && !safe && !same ? 'Revisar factura' : 'Factura'} ${invoiceId}; moneda ${invoice.currency || 'desconocida'}`, received: paid });
-  if (safe && record.status === 'paid') await conn.execute("UPDATE charges SET status = 'paid', paid_at = UTC_TIMESTAMP(), paid_reference = ? WHERE id = ? AND status = 'pending'", [invoiceId, charge.id]);
-}
-
-async function invoiceEvent(conn, invoice, type, eventCreated) {
-  const subscriptionMeta = invoice.parent?.subscription_details?.metadata || invoice.subscription_details?.metadata || {};
-  if (subscriptionMeta.kind === 'annual_subscription') return subscriptionInvoice(conn, invoice, type, subscriptionMeta);
   const customer = stripeId(invoice.customer);
   const subscription = stripeId(invoice.subscription) || stripeId(invoice.parent?.subscription_details?.subscription);
   if (!customer && !subscription) return;
-  // La factura de inicio de una prueba puede ser de cero euros y no es un ingreso
-  // ni una cuota pagada, tampoco cuando Stripe emite invoice.paid para ella.
-  if (type === 'invoice.paid' && invoice.amount_paid === 0) return;
   const [families] = await conn.execute(`SELECT * FROM families WHERE (stripe_customer_id = ? AND ? IS NOT NULL)
     OR (stripe_subscription_id = ? AND ? IS NOT NULL) FOR UPDATE`, [customer, customer, subscription, subscription]);
-  if (families.length > 1) throw new Error('Cliente o suscripción Stripe asignado a varias familias');
-  if (!families[0]) return; // Puede ser un cliente ajeno a esta aplicación.
-  const f = families[0];
-  const family = Number(f.id);
-  // Si la versión del evento no trae el snapshot de metadata pero la familia ya
-  // tiene la suscripción autenticada, conciliar por el intento persistente.
-  // Sin asociación conocida no se adivina a qué familia corresponde.
-  if (subscription) {
-    let attempts;
-    try { [attempts] = await conn.execute('SELECT * FROM subscription_attempts WHERE family_id = ? AND stripe_subscription_id = ? FOR UPDATE', [family, subscription]); }
-    catch (error) { if (error?.code !== 'ER_NO_SUCH_TABLE' || SUBSCRIPTIONS_READY) throw error; attempts = []; }
-    if (attempts.length) return subscriptionInvoice(conn, invoice, type,
-      { kind: 'annual_subscription', family_id: String(family), attempt_id: String(attempts[0].id) });
-  }
-  const meta = invoice.metadata || {};
-  const chargeValue = meta.charge_id || subscriptionMeta.charge_id;
-  let charge = null;
-  if (chargeValue) {
-    charge = await chargeLock(conn, metadataId(chargeValue));
-    if (!charge || Number(charge.family_id) !== family) throw new Error('Factura asociada a cargo de otra familia');
-  }
-  const paid = type === 'invoice.paid';
-  const invoiceId = stripeId(invoice);
-  if (!invoiceId) throw new Error('Factura Stripe sin identificador');
-  // Cada reintento fallido de una factura puede tener otro PaymentIntent. Se
-  // conserva solo el del pago final; la factura es la clave del intento fallido.
-  const intent = paid ? stripeId(invoice.payment_intent) : null;
-  const paidAmount = amount(paid ? invoice.amount_paid : invoice.amount_due);
-  const paidAt = Number(invoice.status_transitions?.paid_at || eventCreated) * 1000;
-  const safe = paid && charge && charge.kind === 'annual' && charge.status === 'pending' && f.status === 'active' &&
-    subscription && f.stripe_subscription_id === subscription && f.stripe_customer_id === customer &&
-    invoice.currency === 'eur' && paidAmount === Number(charge.amount_cents) && validCharge(charge, paidAt) &&
-    exactAnnualInvoice(invoice, charge);
-  const record = await savePayment(conn, { family, charge: charge ? Number(charge.id) : null, order: null, id: null, session: null,
-    intent, invoice: invoiceId, amount: paidAmount, status: paid ? (safe ? 'paid' : 'needs_review') : 'failed',
-    reference: `${paid && !safe ? 'Revisar factura' : 'Factura'} ${invoiceId}; moneda ${invoice.currency || 'desconocida'}`, received: paid });
-  if (safe && record.status === 'paid') await conn.execute("UPDATE charges SET status = 'paid', paid_at = UTC_TIMESTAMP(), paid_reference = ? WHERE id = ? AND status = 'pending'", [invoiceId, charge.id]);
+  if (families.length) throw new Error('Factura de suscripción heredada requiere conciliación');
 }
 
 async function subscriptionDeleted(conn, subscription) {
@@ -454,7 +409,13 @@ async function subscriptionDeleted(conn, subscription) {
   if (subscription.metadata?.kind === 'annual_subscription') {
     const family = metadataId(subscription.metadata.family_id), attemptId = metadataId(subscription.metadata.attempt_id);
     const { f, a } = await subscriptionAttemptLock(conn, family, attemptId);
-    await bindSubscription(conn, f, a, stripeId(subscription.customer), id);
+    const customer = stripeId(subscription.customer);
+    // Una baja no es prueba de que una suscripción pertenezca a la familia.
+    // Sin vínculo previo inequívoco, devolver error para revisión/reenvío.
+    if (!customer || a.stripe_customer_id !== customer || a.stripe_subscription_id !== id ||
+        f.stripe_customer_id !== customer || f.stripe_subscription_id !== id) {
+      throw new Error('Baja sin asociación previa de suscripción');
+    }
     // Tombstone durable: un checkout.completed tardío no debe revivir la suscripción.
     await conn.execute("UPDATE subscription_attempts SET state = 'cancelled', updated_at_utc = UTC_TIMESTAMP() WHERE id = ?", [attemptId]);
     return;
@@ -481,11 +442,14 @@ export async function webhookHandler(req, res) {
       if (['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired'].includes(event.type)) {
         if (s.metadata?.kind === 'ticket') await ticketCheckout(conn, s, event.type);
         else if (s.metadata?.kind === 'charge') await chargeCheckout(conn, s, event.type);
-        else if (s.metadata?.kind === 'annual_subscription') await subscriptionCheckout(conn, s, event.type);
+        else if (s.metadata?.kind === 'charge_v2') await chargeCheckoutV2(conn, s, event.type);
+        else if (['annual_subscription', 'annual_subscription_v2'].includes(s.metadata?.kind)) throw new Error('Suscripción pendiente de conciliación');
       } else if (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed') {
         await invoiceEvent(conn, s, event.type, event.created);
       } else if (event.type === 'customer.subscription.deleted') {
         await subscriptionDeleted(conn, s);
+      } else if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
+        await chargeRiskV2(conn, s, event.type);
       }
     });
     res.json({ ok: true, received: true });

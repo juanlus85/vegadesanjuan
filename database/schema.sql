@@ -1,10 +1,15 @@
 -- Vega de San Juan. MySQL 8+ / MariaDB con InnoDB. Aplicar con scripts/migrate.js.
+-- Los IDs opacos Stripe distinguen mayúsculas en tablas nuevas (utf8mb4_bin).
+-- En MySQL utf8mb4_bin usa PAD SPACE: no distingue espacios finales.
+-- CREATE TABLE IF NOT EXISTS NO convierte tablas ni collations existentes.
+-- La inspección y una migración de producción quedan pendientes de diseño y pruebas;
+-- este DDL no las ejecuta. No se garantiza compatibilidad con TiDB.
 CREATE TABLE IF NOT EXISTS families (
  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
  address VARCHAR(255) NOT NULL, phone VARCHAR(40) NOT NULL DEFAULT '',
  status ENUM('pending','active','inactive') NOT NULL DEFAULT 'pending',
  payment_method ENUM('manual','card') NOT NULL DEFAULT 'manual',
- stripe_customer_id VARCHAR(255) NULL, stripe_subscription_id VARCHAR(255) NULL,
+ stripe_customer_id VARCHAR(255) COLLATE utf8mb4_bin NULL, stripe_subscription_id VARCHAR(255) COLLATE utf8mb4_bin NULL,
  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -54,7 +59,7 @@ CREATE TABLE IF NOT EXISTS ticket_orders (
  event_id BIGINT UNSIGNED NOT NULL, family_id BIGINT UNSIGNED NOT NULL,
  member_qty INT UNSIGNED NOT NULL, guest_qty INT UNSIGNED NOT NULL, amount_cents INT UNSIGNED NOT NULL,
  status ENUM('pending','paid','expired','cancelled','refunded','needs_review') NOT NULL DEFAULT 'pending',
- stripe_session_id VARCHAR(255) NULL, expires_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ stripe_session_id VARCHAR(255) COLLATE utf8mb4_bin NULL, expires_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE KEY uq_ticket_stripe_session (stripe_session_id),
  CONSTRAINT fk_ticket_event FOREIGN KEY (event_id) REFERENCES events(id),
  CONSTRAINT fk_ticket_family FOREIGN KEY (family_id) REFERENCES families(id)
@@ -64,7 +69,7 @@ CREATE TABLE IF NOT EXISTS payments (
  family_id BIGINT UNSIGNED NOT NULL, charge_id BIGINT UNSIGNED NULL, ticket_order_id BIGINT UNSIGNED NULL,
  amount_cents INT UNSIGNED NOT NULL, provider ENUM('manual','stripe') NOT NULL,
  status ENUM('pending','paid','failed','refunded','needs_review') NOT NULL DEFAULT 'pending',
- stripe_session_id VARCHAR(255) NULL, stripe_payment_intent_id VARCHAR(255) NULL, stripe_invoice_id VARCHAR(255) NULL,
+ stripe_session_id VARCHAR(255) COLLATE utf8mb4_bin NULL, stripe_payment_intent_id VARCHAR(255) COLLATE utf8mb4_bin NULL, stripe_invoice_id VARCHAR(255) COLLATE utf8mb4_bin NULL,
  reference VARCHAR(255) NULL, paid_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE KEY uq_payment_session (stripe_session_id), UNIQUE KEY uq_payment_intent (stripe_payment_intent_id),
  UNIQUE KEY uq_payment_invoice (stripe_invoice_id),
@@ -73,7 +78,7 @@ CREATE TABLE IF NOT EXISTS payments (
  CONSTRAINT fk_payment_order FOREIGN KEY (ticket_order_id) REFERENCES ticket_orders(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS stripe_events (
- event_id VARCHAR(255) NOT NULL PRIMARY KEY, event_type VARCHAR(120) NOT NULL,
+ event_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, event_type VARCHAR(120) NOT NULL,
  processed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS settings (

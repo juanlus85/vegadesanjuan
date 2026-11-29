@@ -1,11 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import https from 'node:https';
+import express from 'express';
 import Stripe from 'stripe';
-import db from '../server/lib/db.js';
-import { HttpError, stripeConfig } from '../server/lib/stripe.js';
-import { webhookHandler } from '../server/routes/stripe.js';
 
-const envNames = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'APP_ORIGIN', 'NODE_ENV'];
+// El pool se crea al importar db.js; jamás debe heredar un destino operativo.
+const fakeDatabaseUrl = 'mysql://fake:fake@127.0.0.1:1/stripe_test_synthetic';
+process.env.DATABASE_URL = fakeDatabaseUrl;
+const { default: db } = await import('../server/lib/db.js');
+const { HttpError, stripeConfig } = await import('../server/lib/stripe.js');
+const { default: stripeRouter, webhookHandler } = await import('../server/routes/stripe.js');
+const { default: eventsRouter } = await import('../server/routes/events.js');
+
+const envNames = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'APP_ORIGIN', 'NODE_ENV',
+  'STRIPE_ENABLE_ISOLATED_TESTS', 'DATABASE_URL'];
 const webhookSecret = 'whsec_local_fake_not_real';
 
 function withEnvironment(values, fn) {
@@ -28,6 +38,8 @@ const configuredEnv = {
   STRIPE_WEBHOOK_SECRET: webhookSecret,
   APP_ORIGIN: 'https://example.org',
   NODE_ENV: 'test',
+  STRIPE_ENABLE_ISOLATED_TESTS: 'true',
+  DATABASE_URL: fakeDatabaseUrl,
 };
 
 test('Stripe solo admite claves secretas o restringidas de pruebas inequívocas', () => {
@@ -64,6 +76,68 @@ test('las claves de prueba no habilitan Stripe en una instalación de producció
   withEnvironment({ ...configuredEnv, NODE_ENV: 'production' }, () => {
     assert.throws(() => stripeConfig(), error => error instanceof HttpError && error.status === 503 && /producción/.test(error.message));
   });
+});
+
+test('Stripe de prueba falla cerrado salvo activación exacta y BD local sintética', () => {
+  const cases = [
+    ['entorno ausente', { NODE_ENV: undefined }],
+    ['entorno compartido development', { NODE_ENV: 'development' }],
+    ['entorno Test no exacto', { NODE_ENV: 'Test' }],
+    ['sin activación', { STRIPE_ENABLE_ISOLATED_TESTS: undefined }],
+    ['activación no exacta', { STRIPE_ENABLE_ISOLATED_TESTS: 'TRUE' }],
+    ['sin URL', { DATABASE_URL: undefined }],
+    ['URL vacía', { DATABASE_URL: '' }],
+    ['URL no válida', { DATABASE_URL: 'not-a-url' }],
+    ['BD gestionada', { DATABASE_URL: 'mysql://fake:fake@db.example.invalid:3306/stripe_test_synthetic' }],
+    ['IP remota', { DATABASE_URL: 'mysql://fake:fake@192.0.2.10:3306/stripe_test_synthetic' }],
+    ['localhost no literal', { DATABASE_URL: 'mysql://fake:fake@localhost:1/stripe_test_synthetic' }],
+    ['esquema incorrecto', { DATABASE_URL: 'https://fake:fake@127.0.0.1:1/stripe_test_synthetic' }],
+    ['BD no sintética', { DATABASE_URL: 'mysql://fake:fake@127.0.0.1:1/operational' }],
+    ['otro puerto que el pool', { DATABASE_URL: 'mysql://fake:fake@127.0.0.1:2/stripe_test_synthetic' }],
+    ['otra BD que la del pool', { DATABASE_URL: 'mysql://fake:fake@127.0.0.1:1/stripe_test_other' }],
+    ['otro usuario que el del pool', { DATABASE_URL: 'mysql://other:fake@127.0.0.1:1/stripe_test_synthetic' }],
+    ['clave distinta de la del pool', { DATABASE_URL: 'mysql://fake:other@127.0.0.1:1/stripe_test_synthetic' }],
+    ['sin usuario', { DATABASE_URL: 'mysql://:fake@127.0.0.1:1/stripe_test_synthetic' }],
+    ['socket en parámetros', { DATABASE_URL: `${fakeDatabaseUrl}?socketPath=%2Ftmp%2Fmysql.sock` }],
+    ['query incluso vacía', { DATABASE_URL: `${fakeDatabaseUrl}?` }],
+    ['fragmento', { DATABASE_URL: `${fakeDatabaseUrl}#fragment` }],
+    ['espacios', { DATABASE_URL: `${fakeDatabaseUrl} ` }],
+  ];
+  for (const [label, change] of cases) {
+    withEnvironment({ ...configuredEnv, ...change }, () => {
+      assert.throws(() => stripeConfig(), error => error instanceof HttpError && error.status === 503, label);
+    });
+  }
+});
+
+test('la configuración efectiva del pool no puede derivar a otro destino ni usar socket o stream', () => {
+  const pool = db.pool.config.connectionConfig;
+  for (const [key, value] of [['host', 'db.example.invalid'], ['port', 3306], ['database', 'operational'],
+    ['socketPath', '/tmp/mysql.sock'], ['stream', {}]]) {
+    const old = pool[key];
+    try {
+      pool[key] = value;
+      withEnvironment(configuredEnv, () => assert.throws(() => stripeConfig(), error => error.status === 503, key));
+    } finally { pool[key] = old; }
+  }
+});
+
+test('una URL local posterior no oculta un pool creado apuntando a una BD compartida', () => {
+  const script = `
+    const { default: db } = await import('./server/lib/db.js');
+    const { stripeConfig } = await import('./server/lib/stripe.js');
+    process.env.DATABASE_URL = ${JSON.stringify(fakeDatabaseUrl)};
+    try { stripeConfig(); process.exitCode = 1; }
+    catch (error) { if (error.status !== 503) process.exitCode = 2; }
+    await db.end();
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: new URL('..', import.meta.url),
+    env: { PATH: process.env.PATH, ...configuredEnv,
+      DATABASE_URL: 'mysql://fake:fake@db.example.invalid:3306/stripe_test_synthetic' },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
 function fakeDatabase() {
@@ -133,13 +207,17 @@ function fakeDatabase() {
 async function withWebhook(t, fn) {
   const oldEnv = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
   const oldGetConnection = db.getConnection;
+  const oldHttpRequest = http.request, oldHttpsRequest = https.request;
+  let networkRequests = 0;
   const fake = fakeDatabase();
   t.mock.method(console, 'error', () => {});
   Object.assign(process.env, configuredEnv);
   db.getConnection = async () => fake.conn;
-  try { await fn(fake); }
+  http.request = https.request = () => { networkRequests++; throw new Error('Red externa prohibida'); };
+  try { await fn(fake); assert.equal(networkRequests, 0); }
   finally {
     db.getConnection = oldGetConnection;
+    http.request = oldHttpRequest; https.request = oldHttpsRequest;
     for (const name of envNames) {
       if (oldEnv[name] === undefined) delete process.env[name]; else process.env[name] = oldEnv[name];
     }
@@ -171,12 +249,144 @@ function assertUnchanged(fake, previous, label) {
   assert.deepEqual(fake.state, previous, `${label}: rollback completo, sin pago ni evento persistido`);
 }
 
+test('checkout y webhook bloqueados no abren transacciones ni escriben datos de pagos', async t => {
+  const oldEnv = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
+  const oldExecute = db.execute, oldGetConnection = db.getConnection;
+  const oldHttpRequest = http.request, oldHttpsRequest = https.request;
+  let authReads = 0, transactions = 0, networkRequests = 0;
+  http.request = https.request = () => { networkRequests++; throw new Error('Red externa prohibida'); };
+  db.execute = async sql => {
+    // Solo se permite la lectura de requireUser después de pasar el control.
+    assert.match(sql, /^SELECT id, family_id, role, active FROM users WHERE id = \? LIMIT 1$/);
+    authReads++;
+    return [[{ id: 1, family_id: 15, role: 'member', active: 1 }]];
+  };
+  db.getConnection = async () => { transactions++; throw new Error('La prueba no permite conexión ni escritura'); };
+  t.mock.method(console, 'error', () => {});
+  const app = express();
+  app.post('/stripe/webhook', express.raw({ type: 'application/json' }), webhookHandler);
+  app.use(express.json());
+  app.use((req, _res, next) => { req.session = { userId: 1 }; next(); });
+  app.use(eventsRouter, stripeRouter);
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const root = `http://127.0.0.1:${server.address().port}`;
+  const payload = JSON.stringify({ id: 'evt_synthetic', type: 'checkout.session.completed', livemode: false,
+    data: { object: session('charge') } });
+  const signature = new Stripe('sk_test_local_fake_not_real').webhooks.generateTestHeaderString({ payload, secret: webhookSecret });
+  const cases = [
+    ['configuración compartida', { NODE_ENV: 'development', DATABASE_URL: 'mysql://fake:fake@db.example.invalid:3306/stripe_test_synthetic' }],
+    ['remota con opt-in', { DATABASE_URL: 'mysql://fake:fake@db.example.invalid:3306/stripe_test_synthetic' }],
+    ['producción con opt-in y URL local', { NODE_ENV: 'production' }],
+    ['sin opt-in', { STRIPE_ENABLE_ISOLATED_TESTS: undefined }],
+    ['sin URL de BD', { DATABASE_URL: undefined }],
+    ['clave real', { STRIPE_SECRET_KEY: 'sk_live_do_not_use' }],
+  ];
+  try {
+    for (const [label, change] of cases) {
+      const env = { ...configuredEnv, ...change };
+      for (const name of envNames) {
+        if (env[name] === undefined) delete process.env[name]; else process.env[name] = env[name];
+      }
+      for (const [path, body] of [
+        ['/member/charges/99/checkout', {}],
+        ['/member/events/42/checkout', { memberQty: 1, guestQty: 0 }],
+        ['/member/card/setup', { consent: true, consentVersion: 'annual-card-v2' }],
+      ]) {
+        const response = await fetch(root + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        assert.equal(response.status, 503, `${label}: ${path}`);
+      }
+      const response = await fetch(root + '/stripe/webhook', { method: 'POST',
+        headers: { 'content-type': 'application/json', 'stripe-signature': signature }, body: payload });
+      assert.equal(response.status, 503, `${label}: webhook firmado`);
+      assert.equal(transactions, 0, label);
+    }
+    assert.equal(authReads, 0, 'el control precede incluso a la autenticación');
+
+    // En el entorno de prueba intencional se llega a la transacción, que el mock
+    // interrumpe ANTES de escribir o llamar a Stripe; nunca se abre el puerto 1.
+    Object.assign(process.env, configuredEnv);
+    for (const [path, body] of [
+      ['/member/charges/99/checkout', {}],
+      ['/member/events/42/checkout', { memberQty: 1, guestQty: 0 }],
+    ]) {
+      const response = await fetch(root + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(response.status, 500);
+    }
+    assert.equal(transactions, 2);
+    assert.equal(authReads, 2);
+    const setup = await fetch(root + '/member/card/setup', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ consent: true, consentVersion: 'annual-card-v2' }) });
+    assert.equal(setup.status, 503, 'la suscripción permanece deshabilitada aun en pruebas locales');
+    assert.equal(authReads, 3);
+    assert.equal(transactions, 2);
+    assert.equal(networkRequests, 0);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    db.execute = oldExecute; db.getConnection = oldGetConnection;
+    http.request = oldHttpRequest; https.request = oldHttpsRequest;
+    for (const name of envNames) {
+      if (oldEnv[name] === undefined) delete process.env[name]; else process.env[name] = oldEnv[name];
+    }
+  }
+});
+
+test('el webhook exige firma válida y cuerpo original antes de abrir una transacción', async t => {
+  await withWebhook(t, async fake => {
+    let transactions = 0;
+    db.getConnection = async () => { transactions++; throw new Error('No debe llegar a BD'); };
+    const payload = JSON.stringify({ id: 'evt_fake', type: 'checkout.session.completed', livemode: false, data: { object: session('charge') } });
+    const stripe = new Stripe('sk_test_local_fake_not_real');
+    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: webhookSecret });
+    for (const [body, header] of [
+      [Buffer.from(payload), undefined],
+      [Buffer.from(payload), 'invalid'],
+      [Buffer.from(payload + ' '), signature],
+      [{}, signature],
+    ]) {
+      let status = 200;
+      const res = { status(value) { status = value; return this; }, json() { return this; } };
+      await webhookHandler({ body, get: () => header }, res);
+      assert.equal(status, 400);
+      assert.equal(transactions, 0);
+      assert.deepEqual(fake.state.events, []);
+    }
+  });
+});
+
 test('un webhook real firmado se rechaza antes de modificar la base', async t => {
   await withWebhook(t, async fake => {
+    let transactions = 0;
+    const getConnection = db.getConnection;
+    db.getConnection = async () => { transactions++; return getConnection(); };
     const previous = structuredClone(fake.state);
     const result = await signedWebhook('evt_live', 'checkout.session.completed', session('ticket'), true);
     assert.equal(result.status, 503);
+    assert.equal(transactions, 0);
     assertUnchanged(fake, previous, 'evento de producción');
+  });
+});
+
+test('checkout anual heredado nunca acredita 20 € ni 20,45 €, incluido el año exento', async t => {
+  await withWebhook(t, async fake => {
+    for (const year of [2026, 2027]) {
+      for (const cents of [2000, 2045]) {
+        for (const type of ['checkout.session.completed', 'checkout.session.async_payment_succeeded',
+          'checkout.session.async_payment_failed', 'checkout.session.expired']) {
+          fake.state.charge = { id: 99, family_id: 15, kind: 'annual', year,
+            amount_cents: 2000, due_date_iso: `${year}-01-01`, status: 'pending' };
+          fake.state.payments[0].amount_cents = cents;
+          const s = session('charge');
+          s.amount_total = cents;
+          if (type === 'checkout.session.expired' || type === 'checkout.session.async_payment_failed') {
+            s.payment_status = 'unpaid';
+          }
+          const before = structuredClone(fake.state);
+          const result = await signedWebhook(`evt_legacy_${year}_${cents}_${type}`, type, s);
+          assert.equal(result.status, 500, `${year}, ${cents}, ${type}`);
+          assertUnchanged(fake, before, `${year}, ${cents}, ${type}`);
+        }
+      }
+    }
   });
 });
 

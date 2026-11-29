@@ -1,0 +1,137 @@
+.registration-household {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e5eee8;
+}
+
+.registration-household h3 {
+  margin: 0;
+  color: #1d4e50;
+  font-size: 14px;
+}
+
+.registration-household__hint {
+  margin: 0;
+  color: #536e65;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.registration-household__group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.registration-household__group legend {
+  padding: 0;
+  color: #234e51;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.registration-household__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-top: 10px;
+}
+
+.registration-household label.registration-household__choice,
+.form-page form .registration-household label.registration-household__choice {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: #234e51;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.registration-household .registration-household__choice input[type='radio'],
+.form-page .registration-household .registration-household__choice input[type='radio'] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: #008b78;
+}
+
+.registration-household__second,
+.registration-household__children {
+  display: grid;
+  gap: 15px;
+}
+
+.registration-household__second {
+  margin-top: 12px;
+  padding: 14px;
+  background: #f4f8f5;
+}
+
+.registration-household__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+
+.registration-household label.registration-household__label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: #234e51;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.registration-household__optional {
+  color: #647c74;
+  font-weight: 400;
+}
+
+.registration-household__label input,
+.registration-household__label select,
+.registration-household__label textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 49px;
+  padding: 12px 13px;
+  color: #143d50;
+  background: #fbfdfb;
+  border: 1px solid #d6e4dc;
+  border-radius: 0;
+  font: inherit;
+  font-weight: 400;
+}
+
+.registration-household__label textarea {
+  min-height: 115px;
+  resize: vertical;
+}
+
+.registration-household input:focus-visible,
+.registration-household select:focus-visible,
+.registration-household textarea:focus-visible {
+  border-color: #008b78;
+  outline: 2px solid #008b78;
+  outline-offset: 1px;
+}
+
+.registration-household__comments-hint {
+  margin-top: -8px;
+}
+
+@media (max-width: 600px) {
+  .registration-household__row {
+    grid-template-columns: 1fr;
+  }
+}

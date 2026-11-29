@@ -1,6 +1,8 @@
 // Helpers puros. No contienen credenciales ni efectúan llamadas a Stripe.
-export const SUBSCRIPTION_CONSENT_VERSION = 'annual-card-v1';
-export const SUBSCRIPTION_CONSENT_TEXT = 'Autorizo el cobro automático con tarjeta de 20 € por familia cada año, aproximadamente el 1 de enero a las 09:00 en horario de Madrid, hasta su cancelación. El año 2026 está exento. La cuota pendiente del año en curso debe abonarse antes de activar el cobro automático. Para cancelar, contactar con administración.';
+export const ANNUAL_TRANSFER_CENTS = 2000;
+export const ANNUAL_CARD_CENTS = 2045;
+export const SUBSCRIPTION_CONSENT_VERSION = 'annual-card-v2';
+export const SUBSCRIPTION_CONSENT_TEXT = 'Autorizo voluntariamente el cobro con tarjeta de 20,45 € al confirmar la suscripción desde 2027 y su renovación automática de 20,45 € cada 12 meses desde la activación, hasta su cancelación. El año 2026 está exento. Para cancelar, contacta con administración.';
 
 const clock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -10,6 +12,8 @@ function localParts(date) {
   return Object.fromEntries(clock.formatToParts(date).filter(p => p.type !== 'literal').map(p => [p.type, Number(p.value)]));
 }
 
+// Únicamente para interpretar datos históricos del prototipo; NO usar para
+// crear altas. El contrato actual comienza con el pago, no el 1 de enero.
 // Busca la hora de Madrid sin depender de la zona horaria del servidor.
 export function januaryAnchor(year) {
   if (!Number.isInteger(year) || year < 2027 || year > 9998) throw new RangeError('Año de suscripción no válido');
@@ -38,20 +42,36 @@ export function nextTrialEnd(now = new Date()) {
   return trialEnd;
 }
 
-export function subscriptionCheckoutParams({ attemptId, familyId, trialEnd, expiresAt, origin }) {
-  if (![attemptId, familyId, trialEnd, expiresAt].every(Number.isSafeInteger) ||
-      attemptId < 1 || familyId < 1 || trialEnd < 1 || expiresAt < 1) throw new RangeError('Intento no válido');
-  const metadata = { kind: 'annual_subscription', attempt_id: String(attemptId), family_id: String(familyId) };
+/** Solo para un intento persistido previamente; no crea ni activa suscripciones. */
+export function subscriptionCheckoutParams({ attemptId, familyId, chargeId, reference, expiresAt, origin, now = new Date() }) {
+  if (![attemptId, familyId, chargeId, expiresAt].every(Number.isSafeInteger) ||
+      attemptId < 1 || familyId < 1 || chargeId < 1 || expiresAt < 1 ||
+      typeof reference !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(reference) ||
+      !(now instanceof Date) || !Number.isFinite(now.getTime()) || localParts(now).year < 2027) {
+    throw new RangeError('Intento de suscripción no válido');
+  }
+  const current = Math.floor(now.getTime() / 1000);
+  if (expiresAt < current + 30 * 60 || expiresAt > current + 24 * 60 * 60) throw new RangeError('Expiración no válida');
+  let url;
+  try { url = new URL(origin); } catch { throw new RangeError('Origen no válido'); }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.origin !== origin ||
+      url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new RangeError('Origen no válido');
+  const metadata = { kind: 'annual_subscription_v2', attempt_id: String(attemptId),
+    family_id: String(familyId), charge_id: String(chargeId), reference };
   return {
     mode: 'subscription', payment_method_types: ['card'], payment_method_collection: 'always',
-    expires_at: expiresAt, client_reference_id: `subscription-attempt:${attemptId}`, metadata,
-    subscription_data: { trial_end: trialEnd, metadata, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } },
-    line_items: [{ price_data: { currency: 'eur', unit_amount: 2000, recurring: { interval: 'year', interval_count: 1 },
+    expires_at: expiresAt, client_reference_id: reference, metadata,
+    // Sin prueba ni ancla artificial: Stripe cobra al contratar y el intervalo
+    // anual se alinea con la creación. Las confirmaciones requieren webhook.
+    subscription_data: { metadata },
+    line_items: [{ price_data: { currency: 'eur', unit_amount: ANNUAL_CARD_CENTS, recurring: { interval: 'year', interval_count: 1 },
       product_data: { name: 'Cuota anual por familia' } }, quantity: 1 }],
     success_url: `${origin}/socios/cuotas?subscription=return`, cancel_url: `${origin}/socios/cuotas?subscription=cancel`,
   };
 }
 
+// Validador histórico no conectado al webhook; NO acredita suscripciones v2.
 // Solo la estructura de la API Stripe 2025-01-27.acacia (stripe-node 17.6.0).
 // Las versiones desconocidas, líneas truncadas, importes diferentes o prorrateos se revisan manualmente.
 export function annualInvoiceYear(invoice, subscriptionId) {

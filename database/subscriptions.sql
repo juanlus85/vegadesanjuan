@@ -1,6 +1,9 @@
 -- Migración adicional, MySQL 8+ / MariaDB InnoDB. Aplicar después de schema.sql.
 -- No activa suscripciones ni altera el esquema base. CREATE IF NOT EXISTS no
--- actualiza una tabla preexistente con estructura distinta: verificarla antes.
+-- convierte las collations ni actualiza tablas preexistentes: verificar antes.
+-- Los IDs opacos Stripe usan utf8mb4_bin solo en tablas nuevas. La inspección y
+-- migración de producción quedan pendientes de diseño y pruebas; no se ejecutan
+-- aquí. No se garantiza compatibilidad con TiDB.
 CREATE TABLE IF NOT EXISTS subscription_attempts (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   family_id BIGINT UNSIGNED NOT NULL,
@@ -11,10 +14,10 @@ CREATE TABLE IF NOT EXISTS subscription_attempts (
   trial_end BIGINT UNSIGNED NOT NULL,
   session_expires_at BIGINT UNSIGNED NOT NULL,
   state ENUM('created','open','completed','expired','cancelled','needs_review') NOT NULL DEFAULT 'created',
-  stripe_session_id VARCHAR(255) NULL,
+  stripe_session_id VARCHAR(255) COLLATE utf8mb4_bin NULL,
   -- Estos dos campos solo pueden rellenarse a partir de un webhook verificado.
-  stripe_customer_id VARCHAR(255) NULL,
-  stripe_subscription_id VARCHAR(255) NULL,
+  stripe_customer_id VARCHAR(255) COLLATE utf8mb4_bin NULL,
+  stripe_subscription_id VARCHAR(255) COLLATE utf8mb4_bin NULL,
   created_at_utc DATETIME NOT NULL,
   updated_at_utc DATETIME NOT NULL,
   UNIQUE KEY uq_subscription_attempt_family (family_id),

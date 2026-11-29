@@ -4,19 +4,24 @@ import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, HeartHandshake, MapPin, Menu, MessageCircle, Plus, ShieldCheck, UsersRound, X } from 'lucide-react';
 import MemberArea from './components/MemberArea';
 import AdminArea from './components/AdminArea';
+import RegistrationAddress from './components/RegistrationAddress';
+import RegistrationHousehold, { createEmptyRegistrationHousehold, validateRegistrationHousehold } from './components/RegistrationHousehold';
+import type { RegistrationHouseholdValue } from './components/RegistrationHousehold';
 
 const fallbackContactEmail = 'avvvegadesanjuan@gmail.com';
 const ContactEmailContext = createContext(fallbackContactEmail);
 const contactMailto = (email: string) => `mailto:${encodeURIComponent(email).replace(/%40/i, '@')}`;
 
 const neighbourhoods = [
-  'Real de Valdomina', 'Valparaíso', 'Valparaíso Hills', 'Residencial Europa',
-  'Jardines de Europa', 'Pórtico de Simón Verde', 'Vía Célere San Juan',
+  'Real de Valdomina', 'Valparaíso', 'Valparaiso Hills', 'Residencial Europa',
+  'Jardines de Valparaíso', 'Pórtico de Simón Verde', 'Célere San Juan',
 ];
 
 type ApiResult = { ok?: boolean; error?: string; message?: string; [key: string]: unknown };
 
-async function request(path: string, options: RequestInit = {}): Promise<ApiResult> {
+class RegistrationValidationRejection extends Error {}
+
+async function request(path: string, options: RequestInit = {}, expectedStatus?: number, registrationV2 = false): Promise<ApiResult> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -25,18 +30,26 @@ async function request(path: string, options: RequestInit = {}): Promise<ApiResu
       headers: { 'Content-Type': 'application/json', ...options.headers },
     });
   } catch {
-    throw new Error('No hemos podido conectar. Comprueba tu conexión e inténtalo de nuevo.');
+    throw new Error('No hemos podido conectar con el servidor. Comprueba tu conexión.');
   }
   let data: ApiResult;
   try {
     data = await response.json() as ApiResult;
   } catch {
-    throw new Error('La respuesta del servidor no es válida. Inténtalo de nuevo más tarde.');
+    throw new Error('La respuesta del servidor no es válida.');
   }
-  if (!response.ok || data.ok !== true) {
+  // Exact, typed contract: a proxy/legacy/error response must never make retry safe.
+  if (registrationV2 && response.status === 400 && /^application\/json\s*(?:;|$)/i.test(response.headers.get('content-type') || '') &&
+      data !== null && typeof data === 'object' && !Array.isArray(data) &&
+      Object.keys(data).length === 4 && ['ok', 'registrationVersion', 'registrationRejected', 'error'].every(key => Object.hasOwn(data, key)) &&
+      data.ok === false && data.registrationVersion === 2 && data.registrationRejected === true &&
+      typeof data.error === 'string' && data.error.trim().length > 0 && data.error.length <= 300 && !/[\x00-\x1f\x7f-\x9f]/.test(data.error)) {
+    throw new RegistrationValidationRejection(data.error);
+  }
+  if (!response.ok || data.ok !== true || (expectedStatus !== undefined && response.status !== expectedStatus)) {
     const fallback = response.status === 401 ? 'Tu sesión ha caducado o los datos de acceso no son correctos.'
       : response.status === 403 ? 'No tienes permiso para realizar esta acción.'
-        : 'No se ha podido completar la solicitud. Inténtalo de nuevo.';
+        : 'No se ha podido completar la solicitud.';
     throw new Error(typeof data.error === 'string' ? data.error : fallback);
   }
   return data;
@@ -181,7 +194,7 @@ function Home() {
 }
 
 function Association() {
-  return <PublicLayout><section className="inner-hero"><div className="wrap"><SectionLabel>NUESTRA ASOCIACIÓN</SectionLabel><h1>Unidos por el lugar<br /><em>que llamamos hogar.</em></h1><p>Somos Vega de San Juan. Un grupo de vecinas y vecinos que comparte una forma de entender el barrio: participativa, cercana y solidaria.</p></div></section><section className="section-pad"><div className="wrap story-grid"><div><SectionLabel>DESDE ABRIL DE 2011</SectionLabel><h2>Valparaiso y Valdomina la hacemos{' '}<br /><em>entre todos.</em></h2></div><div className="story-copy"><p className="lead">La asociación nació para dar voz a nuestro entorno en San Juan de Aznalfarache, Sevilla.</p><p>Desde entonces, unimos esfuerzos para defender los intereses vecinales, fomentar la convivencia y colaborar en iniciativas solidarias. También creamos espacios para encontrarnos y compartir actividades en familia.</p><p>Estamos presentes en Real de Valdomina, Valparaíso, Valparaíso Hills, Residencial Europa, Jardines de Europa, Pórtico de Simón Verde y Vía Célere San Juan.</p><Link className="underlined-link" to="/alta">Descubre cómo formar parte <ArrowUpRight size={18} /></Link></div></div></section><section className="values-section"><div className="wrap value-grid"><article className="value-card"><span className="value-icon"><MessageCircle /></span><h3>Defensa vecinal</h3><p>Escuchamos las necesidades compartidas y trabajamos por nuestro entorno.</p></article><article className="value-card"><span className="value-icon"><UsersRound /></span><h3>Vida en común</h3><p>Impulsamos actividades para encontrarnos y disfrutar en familia.</p></article><article className="value-card"><span className="value-icon"><HeartHandshake /></span><h3>Solidaridad</h3><p>Creemos en una comunidad que colabora y cuida de sus personas.</p></article></div></section><section className="simple-cta"><div className="wrap"><h2>¿Te sumas a lo que nos une?</h2><Link className="button button-green" to="/alta">Hazte socio <ArrowRight size={18} /></Link></div></section></PublicLayout>;
+  return <PublicLayout><section className="inner-hero"><div className="wrap"><SectionLabel>NUESTRA ASOCIACIÓN</SectionLabel><h1>Unidos por el lugar<br /><em>que llamamos hogar.</em></h1><p>Somos Vega de San Juan. Un grupo de vecinas y vecinos que comparte una forma de entender el barrio: participativa, cercana y solidaria.</p></div></section><section className="section-pad"><div className="wrap story-grid"><div><SectionLabel>DESDE ABRIL DE 2011</SectionLabel><h2>Valparaiso y Valdomina la hacemos{' '}<br /><em>entre todos.</em></h2></div><div className="story-copy"><p className="lead">La asociación nació para dar voz a nuestro entorno en San Juan de Aznalfarache, Sevilla.</p><p>Desde entonces, unimos esfuerzos para defender los intereses vecinales, fomentar la convivencia y colaborar en iniciativas solidarias. También creamos espacios para encontrarnos y compartir actividades en familia.</p><p>Estamos presentes en Real de Valdomina, Valparaíso, Valparaiso Hills, Residencial Europa, Jardines de Valparaíso, Pórtico de Simón Verde y Célere San Juan.</p><Link className="underlined-link" to="/alta">Descubre cómo formar parte <ArrowUpRight size={18} /></Link></div></div></section><section className="values-section"><div className="wrap value-grid"><article className="value-card"><span className="value-icon"><MessageCircle /></span><h3>Defensa vecinal</h3><p>Escuchamos las necesidades compartidas y trabajamos por nuestro entorno.</p></article><article className="value-card"><span className="value-icon"><UsersRound /></span><h3>Vida en común</h3><p>Impulsamos actividades para encontrarnos y disfrutar en familia.</p></article><article className="value-card"><span className="value-icon"><HeartHandshake /></span><h3>Solidaridad</h3><p>Creemos en una comunidad que colabora y cuida de sus personas.</p></article></div></section><section className="simple-cta"><div className="wrap"><h2>¿Te sumas a lo que nos une?</h2><Link className="button button-green" to="/alta">Hazte socio <ArrowRight size={18} /></Link></div></section></PublicLayout>;
 }
 
 type FormStatus = { kind: 'error' | 'success' | 'warning'; message: string } | null;
@@ -288,14 +301,33 @@ function proofFileError(file: File): string | null {
   return null;
 }
 
-async function uploadTransferProof(file: File): Promise<void> {
-  const response = await fetch('/api/member/transfer-proof', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/octet-stream', 'X-Requested-With': 'XMLHttpRequest', 'X-File-Name': encodeURIComponent(file.name) },
-    body: file,
+type RegistrationIdentity = { userId: number; familyId: number };
+
+function confirmedRegistrationIdentity(result: ApiResult): RegistrationIdentity | null {
+  const id = (value: unknown): number | null => {
+    if (typeof value === 'string' && /^[1-9][0-9]*$/.test(value)) value = Number(value);
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+  };
+  if (Object.hasOwn(result, 'registrationRejected') || Object.hasOwn(result, 'error') ||
+      result.registrationVersion !== 2 || !result.user || typeof result.user !== 'object' ||
+      !result.family || typeof result.family !== 'object') return null;
+  const user = result.user as Record<string, unknown>;
+  const family = result.family as Record<string, unknown>;
+  const userId = id(user.id), familyId = id(family.id), userFamilyId = id(user.familyId);
+  if (!userId || !familyId || userFamilyId !== familyId || user.role !== 'member') return null;
+  return { userId, familyId };
+}
+
+// Una sola petición v2, sin volver a la ruta antigua ni reintentar un resultado incierto.
+async function uploadTransferProof(file: File, identity: RegistrationIdentity): Promise<void> {
+  const headers = { 'Content-Type': 'application/octet-stream', 'X-Requested-With': 'XMLHttpRequest',
+    'X-File-Name': encodeURIComponent(file.name), 'X-Expected-User-Id': String(identity.userId),
+    'X-Expected-Family-Id': String(identity.familyId) };
+  const response = await fetch('/api/member/transfer-proof/v2', {
+    method: 'POST', credentials: 'same-origin', headers, body: file,
   });
   const data = await response.json() as ApiResult;
-  if (!response.ok || data.ok !== true) throw new Error('No se ha podido confirmar el justificante.');
+  if (response.status !== 201 || data.ok !== true) throw new Error('No se ha podido confirmar el justificante.');
 }
 
 function Register() {
@@ -304,10 +336,11 @@ function Register() {
   const [birthDate, setBirthDate] = useState('');
   const [password, setPassword] = useState(''); const [confirm, setConfirm] = useState(''); const [privacy, setPrivacy] = useState(false);
   const [members, setMembers] = useState<HouseholdMember[]>([]); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState<FormStatus>(null);
+  const [household, setHousehold] = useState<RegistrationHouseholdValue>(createEmptyRegistrationHousehold);
   const [paymentPreference, setPaymentPreference] = useState<PaymentPreference>('manual');
   const [proofFile, setProofFile] = useState<File | null>(null); const proofInput = useRef<HTMLInputElement>(null);
   const [uploadingProof, setUploadingProof] = useState(false); const [proofNotice, setProofNotice] = useState<FormStatus>(null);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'success' | 'unconfirmed' | null>(null);
   function updateMember(index: number, field: keyof HouseholdMember, value: string) { setMembers(items => items.map((item, i) => i === index ? { ...item, [field]: value } : item)); }
   function changePaymentPreference(value: PaymentPreference) {
     setPaymentPreference(value); setNotice(null);
@@ -322,6 +355,9 @@ function Register() {
     if (phone.trim() && !/^[+\d\s().-]{6,40}$/.test(phone.trim())) { setNotice({ kind: 'error', message: 'Introduce un teléfono válido.' }); return; }
     if (members.some(member => !member.name.trim() || !member.relationship.trim())) { setNotice({ kind: 'error', message: 'Completa el nombre y la relación de cada familiar añadido, o elimínalo.' }); return; }
     const today = todayInMadrid();
+    const householdError = validateRegistrationHousehold(household, today);
+    if (householdError) { setNotice({ kind: 'error', message: householdError }); return; }
+    if (members.length + household.children.length + (household.secondAssociate.enabled ? 1 : 0) > 99) { setNotice({ kind: 'error', message: 'La unidad familiar puede tener como máximo 100 personas incluido el titular.' }); return; }
     if (!isValidBirthDate(birthDate, today)) { setNotice({ kind: 'error', message: 'Introduce una fecha de nacimiento real y no futura para el titular.' }); return; }
     const invalidMemberIndex = members.findIndex(member => member.birthDate && !isValidBirthDate(member.birthDate, today));
     if (invalidMemberIndex !== -1) { setNotice({ kind: 'error', message: `La fecha de nacimiento del familiar ${invalidMemberIndex + 1} debe ser real y no futura.` }); return; }
@@ -332,32 +368,44 @@ function Register() {
     if (!privacy) { setNotice({ kind: 'error', message: 'Debes aceptar el tratamiento de datos para solicitar el alta.' }); return; }
     setBusy(true);
     try {
-      await request('/api/auth/register', { method: 'POST', body: JSON.stringify({ name: name.trim(), email: email.trim(), password, phone: phone.trim(), address: address.trim(), privacyAccepted: privacy, birthDate, paymentPreference, members: members.map(member => ({ name: member.name.trim(), relationship: member.relationship.trim(), birthDate: member.birthDate })) }) });
+      const result = await request('/api/auth/register/v2', { method: 'POST', redirect: 'error', body: JSON.stringify({ name: name.trim(), email: email.trim(), password, phone: phone.trim(), address: address.trim(), privacyAccepted: privacy, birthDate, paymentPreference, ...household, members: members.map(member => ({ name: member.name.trim(), relationship: member.relationship.trim(), birthDate: member.birthDate })) }) }, 201, true);
+      const identity = confirmedRegistrationIdentity(result);
+      if (!identity) {
+        setPassword(''); setConfirm(''); setDone('unconfirmed'); window.scrollTo(0, 0);
+        return;
+      }
       if (paymentPreference === 'manual' && proofFile) setUploadingProof(true);
-      setPassword(''); setConfirm(''); setDone(true); window.scrollTo(0, 0);
+      setPassword(''); setConfirm(''); setDone('success'); window.scrollTo(0, 0);
       if (paymentPreference === 'manual' && proofFile) {
         try {
-          await uploadTransferProof(proofFile);
+          await uploadTransferProof(proofFile, identity);
           setProofNotice({ kind: 'success', message: 'El justificante se ha adjuntado para su revisión por la asociación.' });
         } catch {
           setProofNotice({ kind: 'warning', message: 'El alta sí ha quedado registrada, pero no hemos podido adjuntar el justificante o confirmar que se adjuntó. No repitas el registro; consulta con la asociación antes de enviarlo de nuevo.' });
         } finally { setUploadingProof(false); setProofFile(null); }
       }
-    } catch (error) { setNotice({ kind: 'error', message: error instanceof Error ? error.message : 'No se ha podido completar el alta.' }); }
+    } catch (error) {
+      if (error instanceof RegistrationValidationRejection) {
+        setNotice({ kind: 'error', message: error.message });
+      } else {
+        setPassword(''); setConfirm(''); setDone('unconfirmed'); window.scrollTo(0, 0);
+      }
+    }
     finally { setBusy(false); }
   }
-  return <PublicLayout><section className="form-page register-page"><div className="wrap form-layout"><div className="form-intro"><SectionLabel>FORMAR PARTE</SectionLabel><h1>Tu casa también<br /><em>es parte de esto.</em></h1><p>Una pequeña aportación compartida nos ayuda a hacer grandes cosas por nuestro barrio.</p><div className="join-facts"><div><strong>20 €</strong><span>al año por vivienda</span></div><p>2026 está exento. La cuota anual se aplica desde el 1 de enero de 2027.</p><p>Al completar este formulario no se realiza ningún cobro ni se solicitan datos de tarjeta.</p></div><p className="intro-small">Tu solicitud quedará pendiente de aprobación por la asociación.</p></div><div className="form-card register-card">{done ? <div className="registered"><span className="success-icon"><ShieldCheck size={30} /></span><h2>Gracias por sumarte.</h2><p>Tu alta se ha registrado y queda pendiente de aprobación por la asociación. Ya puedes acceder a tus datos con tu cuenta.</p><p>No se ha realizado ningún cobro.</p>{uploadingProof && <p role="status">Adjuntando el justificante; espera antes de salir de esta página.</p>}<Notice value={proofNotice} />{!uploadingProof && <Link className="button button-green" to="/acceso">Ir al acceso <ArrowRight size={18} /></Link>}</div> : <><div className="form-card-heading"><span>ALTA DE SOCIO</span><h2>Empecemos por ti.</h2><p>Los campos marcados con * son obligatorios.</p></div><form onSubmit={submit}>
+  return <PublicLayout><section className="form-page register-page"><div className="wrap form-layout"><div className="form-intro"><SectionLabel>FORMAR PARTE</SectionLabel><h1>Tu casa también<br /><em>es parte de esto.</em></h1><p>Una pequeña aportación compartida nos ayuda a hacer grandes cosas por nuestro barrio.</p><div className="join-facts"><div><strong>20 €</strong><span>al año por vivienda</span></div><p>2026 está exento. La cuota anual se aplica desde el 1 de enero de 2027.</p><p>Al completar este formulario no se realiza ningún cobro ni se solicitan datos de tarjeta.</p></div><p className="intro-small">Tu solicitud quedará pendiente de aprobación por la asociación.</p></div><div className="form-card register-card">{done === 'unconfirmed' ? <div className="registered" role="status"><h2>Resultado no confirmado</h2><p>No hemos podido confirmar el resultado del alta. No repitas el registro; consulta con la asociación antes de continuar.</p></div> : done === 'success' ? <div className="registered"><span className="success-icon"><ShieldCheck size={30} /></span><h2>Gracias por sumarte.</h2><p>Tu alta se ha registrado y queda pendiente de aprobación por la asociación. Ya puedes acceder a tus datos con tu cuenta.</p><p>No se ha realizado ningún cobro.</p>{uploadingProof && <p role="status">Adjuntando el justificante; espera antes de salir de esta página.</p>}<Notice value={proofNotice} />{!uploadingProof && <Link className="button button-green" to="/acceso">Ir al acceso <ArrowRight size={18} /></Link>}</div> : <><div className="form-card-heading"><span>ALTA DE SOCIO</span><h2>Empecemos por ti.</h2><p>Los campos marcados con * son obligatorios.</p></div><form onSubmit={submit}><fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 20 }}>
     <label>Nombre y apellidos *<input required maxLength={160} autoComplete="name" value={name} onChange={e => setName(e.target.value)} /></label>
     <label>Fecha de nacimiento del titular *<input required type="date" min="1000-01-01" max={todayInMadrid()} autoComplete="bday" value={birthDate} onFocus={e => { e.currentTarget.max = todayInMadrid(); }} onChange={e => { setBirthDate(e.target.value); setNotice(null); }} onInvalid={() => setNotice({ kind: 'error', message: 'Introduce una fecha de nacimiento real y no futura para el titular.' })} /></label>
     <label>Correo electrónico *<input required type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
     <div className="field-row"><label>Contraseña *<input required type="password" minLength={8} autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /><small>Al menos 8 caracteres.</small></label><label>Repite la contraseña *<input required type="password" minLength={8} autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)} /></label></div>
-    <label>Dirección de la vivienda *<input required maxLength={255} autoComplete="street-address" value={address} onChange={e => setAddress(e.target.value)} /></label>
+    <RegistrationAddress onChange={setAddress} />
     <label>Teléfono <span className="optional">(opcional)</span><input type="tel" maxLength={40} autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} /></label>
-    <div className="member-fields"><h3>Personas de la unidad familiar</h3><p>Si quieres, puedes añadir un segundo asociado, tus hijos u otras personas de tu vivienda. Para cada persona añadida, indica su nombre y relación; su fecha de nacimiento es opcional. Podrás gestionarlas después.</p>{members.map((member, index) => <div className="member-entry" key={index}><div className="member-title"><strong>Familiar {index + 1}</strong><button type="button" className="remove-member" onClick={() => setMembers(items => items.filter((_, i) => i !== index))}>Eliminar</button></div><div className="field-row"><label>Nombre *<input required maxLength={160} value={member.name} onChange={e => updateMember(index, 'name', e.target.value)} /></label><label>Relación *<input required maxLength={80} value={member.relationship} onChange={e => updateMember(index, 'relationship', e.target.value)} /></label></div><label className="member-birth-date"><span>Fecha de nacimiento del familiar {index + 1} <span className="optional">(opcional)</span></span><input type="date" min="1000-01-01" max={todayInMadrid()} value={member.birthDate} onFocus={e => { e.currentTarget.max = todayInMadrid(); }} onChange={e => { updateMember(index, 'birthDate', e.target.value); setNotice(null); }} onInvalid={() => setNotice({ kind: 'error', message: `La fecha de nacimiento del familiar ${index + 1} debe ser real y no futura.` })} /></label></div>)}<button className="add-member" type="button" disabled={members.length >= 99} onClick={() => setMembers(items => [...items, { name: '', relationship: '', birthDate: '' }])}><Plus size={17} /> Añadir persona</button></div>
-    <fieldset className="payment-options"><legend>Modalidad de pago *</legend><label className="payment-option"><input type="radio" name="paymentPreference" value="manual" checked={paymentPreference === 'manual'} onChange={() => changePaymentPreference('manual')} /><span>Transferencia o gestión manual</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="single_card" checked={paymentPreference === 'single_card'} onChange={() => changePaymentPreference('single_card')} /><span>Solicitar pago único con tarjeta</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="subscription" checked={paymentPreference === 'subscription'} onChange={() => changePaymentPreference('subscription')} /><span>Solicitar suscripción anual con tarjeta</span></label><p>Solicita los datos bancarios a la asociación. Las opciones con tarjeta son solo solicitudes: aún no están habilitadas en vivo y requieren aprobación y configuración de Stripe. No se inicia ningún pago al solicitar el alta; 2026 está exento.</p>{paymentPreference === 'manual' && <div className="proof-field"><label htmlFor="transfer-proof">Justificante de transferencia <span className="optional">(opcional)</span></label><input ref={proofInput} id="transfer-proof" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-describedby="proof-hint" onChange={e => { const file = e.target.files?.[0] ?? null; setProofFile(file); const error = file && proofFileError(file); setNotice(error ? { kind: 'error', message: error } : null); }} /><p id="proof-hint">PDF, JPEG o PNG; máximo 8 MiB. Se enviará después de registrar el alta.</p>{proofFile && <button type="button" className="remove-member" onClick={() => { setProofFile(null); if (proofInput.current) proofInput.current.value = ''; setNotice(null); }}>Quitar justificante</button>}</div>}</fieldset>
-    <div className="privacy-box"><p><strong>Información sobre privacidad.</strong> La Asociación de Vecinos Vega de San Juan utilizará los datos facilitados, incluida la fecha de nacimiento del titular y, si los añades, el nombre, la relación y la fecha de nacimiento de cada miembro, para tramitar tu solicitud y gestionar la relación con la asociación. La fecha de nacimiento de cada miembro es opcional. Incluye datos de otras personas, especialmente de menores, solo si estás autorizado a facilitarlos. Si adjuntas un justificante, se utilizará para revisar el pago. Puedes solicitar información o ejercer tus derechos escribiendo a <a href={contactMailto(contactEmail)}>{contactEmail}</a>.</p><label className="check-label"><input type="checkbox" required checked={privacy} onChange={e => setPrivacy(e.target.checked)} /><span>He leído esta información y consiento el tratamiento de los datos facilitados para tramitar el alta. *</span></label></div>
+    <RegistrationHousehold value={household} onChange={setHousehold} maxBirthDate={todayInMadrid()} />
+    <div className="member-fields"><h3>Otras personas de la unidad familiar</h3><p>Si hay otras personas en tu vivienda, puedes añadirlas aquí. No repitas al segundo asociado ni a los hijos ya indicados. Para cada persona añadida, indica su nombre y relación; su fecha de nacimiento es opcional. Podrás gestionarlas después.</p>{members.map((member, index) => <div className="member-entry" key={index}><div className="member-title"><strong>Familiar {index + 1}</strong><button type="button" className="remove-member" onClick={() => setMembers(items => items.filter((_, i) => i !== index))}>Eliminar</button></div><div className="field-row"><label>Nombre *<input required maxLength={160} value={member.name} onChange={e => updateMember(index, 'name', e.target.value)} /></label><label>Relación *<input required maxLength={80} value={member.relationship} onChange={e => updateMember(index, 'relationship', e.target.value)} /></label></div><label className="member-birth-date"><span>Fecha de nacimiento del familiar {index + 1} <span className="optional">(opcional)</span></span><input type="date" min="1000-01-01" max={todayInMadrid()} value={member.birthDate} onFocus={e => { e.currentTarget.max = todayInMadrid(); }} onChange={e => { updateMember(index, 'birthDate', e.target.value); setNotice(null); }} onInvalid={() => setNotice({ kind: 'error', message: `La fecha de nacimiento del familiar ${index + 1} debe ser real y no futura.` })} /></label></div>)}<button className="add-member" type="button" disabled={members.length >= 99} onClick={() => setMembers(items => [...items, { name: '', relationship: '', birthDate: '' }])}><Plus size={17} /> Añadir persona</button></div>
+    <fieldset className="payment-options"><legend>Modalidad de pago *</legend><label className="payment-option"><input type="radio" name="paymentPreference" value="manual" checked={paymentPreference === 'manual'} onChange={() => changePaymentPreference('manual')} /><span>Transferencia o gestión manual</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="single_card" checked={paymentPreference === 'single_card'} onChange={() => changePaymentPreference('single_card')} /><span>Solicitar pago único con tarjeta</span></label><label className="payment-option"><input type="radio" name="paymentPreference" value="subscription" checked={paymentPreference === 'subscription'} onChange={() => changePaymentPreference('subscription')} /><span>Solicitar suscripción anual con tarjeta</span></label><p>El alta no inicia ningún pago y 2026 está exento. Desde 2027, con tu familia aprobada y una cuota pendiente, podrás iniciar el pago con tarjeta en el panel de socios. La asociación comprobará el pago manualmente.</p>{paymentPreference === 'manual' && <div className="proof-field"><div className="transfer-details"><h3>Datos para transferencia</h3><p>2026 está exento: no corresponde transferir la cuota de 2026. El alta no exige pagar ahora. Antes de realizar una transferencia, consulta con la asociación si tienes alguna cuota vencida.</p><dl><div><dt>IBAN</dt><dd>ES22 0081 0265 9800 0147 6850</dd></div><div><dt>Titular</dt><dd>Asociación de Vecinos Vega de San Juan</dd></div><div><dt>Concepto</dt><dd>Nombre o domicilio y, si ayuda, el año de la cuota.</dd></div><div><dt>Importe</dt><dd>20,00 € por familia/vivienda y año, a partir del 1 de enero de 2027.</dd></div></dl></div><label htmlFor="transfer-proof">Justificante de transferencia <span className="optional">(opcional)</span></label><input ref={proofInput} id="transfer-proof" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" aria-describedby="proof-hint" onChange={e => { const file = e.target.files?.[0] ?? null; setProofFile(file); const error = file && proofFileError(file); setNotice(error ? { kind: 'error', message: error } : null); }} /><p id="proof-hint">PDF, JPEG o PNG; máximo 8 MiB. Se enviará después de registrar el alta.</p>{proofFile && <button type="button" className="remove-member" onClick={() => { setProofFile(null); if (proofInput.current) proofInput.current.value = ''; setNotice(null); }}>Quitar justificante</button>}</div>}</fieldset>
+    <div className="privacy-box"><p><strong>Información sobre privacidad.</strong> La Asociación de Vecinos Vega de San Juan utilizará los datos facilitados, incluidos la fecha de nacimiento del titular, los datos opcionales de contacto del segundo asociado, los comentarios y, si los añades, el nombre, la relación y la fecha de nacimiento de los miembros de la familia, para tramitar tu solicitud y gestionar la relación con la asociación. La fecha de nacimiento de cada miembro es opcional. Incluye datos de otras personas, especialmente de menores, solo si estás autorizado a facilitarlos. Si adjuntas un justificante, se utilizará para revisar el pago. Puedes solicitar información o ejercer tus derechos escribiendo a <a href={contactMailto(contactEmail)}>{contactEmail}</a>.</p><label className="check-label"><input type="checkbox" required checked={privacy} onChange={e => setPrivacy(e.target.checked)} /><span>He leído esta información y consiento el tratamiento de los datos facilitados para tramitar el alta. *</span></label></div>
     <Notice value={notice} /><button className="button button-green button-full" disabled={busy}>{busy ? 'Enviando solicitud…' : 'Solicitar el alta'} <ArrowRight size={18} /></button><p className="form-hint center">Al solicitar el alta no se realiza ningún pago.</p>
-    </form><p className="form-bottom">¿Ya tienes cuenta? <Link to="/acceso">Accede aquí</Link></p></>}</div></div></section></PublicLayout>;
+    </fieldset></form><p className="form-bottom">¿Ya tienes cuenta? <Link to="/acceso">Accede aquí</Link></p></>}</div></div></section></PublicLayout>;
 }
 
 function NotFound() {

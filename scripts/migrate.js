@@ -1,26 +1,493 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import db from '../server/lib/db.js';
 
-if (!process.env.DATABASE_URL) {
-  console.error('Falta DATABASE_URL. Configúrala en el entorno de Node.js de Plesk.');
-  process.exit(1);
-}
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-try {
-  let statementCount = 0;
-  for (const filename of ['schema.sql', 'history.sql', 'subscriptions.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql']) {
-    const sql = await fs.readFile(path.join(root, 'database', filename), 'utf8');
-    // These bundled migrations contain standalone comments and simple DDL only.
-    // Strip full-line comments so a trailing comment never becomes an empty query.
-    const statements = sql.replace(/^\s*--.*$/gm, '').split(/;\s*(?:\n|$)/).map(x => x.trim()).filter(Boolean);
-    for (const statement of statements) await db.query(statement);
-    statementCount += statements.length;
+const files = ['schema.sql', 'history.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'registration_details.sql', 'admin_family_contacts.sql', 'event_attendance_details.sql', 'proof_payment_links.sql', 'manual_bank_references.sql'];
+const linkTable = 'transfer_proof_payment_links';
+const checkName = 'chk_proof_link_exactly_one';
+const manualTable = 'stripe_manual_intents';
+const familySubscriptionIndex = 'uq_family_stripe_subscription';
+// Solo estas columnas y esta collation histórica están autorizadas para ALTER.
+const stripeColumns = [
+  { table: 'families', column: 'stripe_subscription_id', index: familySubscriptionIndex },
+  { table: 'payments', column: 'stripe_payment_intent_id', index: 'uq_payment_intent' },
+  { table: 'subscription_attempts', column: 'stripe_subscription_id', index: 'uq_subscription_attempt_subscription' },
+];
+const requiredIndexes = [
+  ['transfer_proofs', 'uq_proof_id_family'],
+  ['charges', 'uq_charge_id_family'],
+  ['ticket_orders', 'uq_ticket_order_id_family'],
+];
+
+// Solo se acepta una gramática reducida de IS [NOT] NULL, AND, OR y paréntesis.
+// No se ejecuta la expresión obtenida de la BD; se comprueba su tabla de verdad.
+export function isExactlyOneCheck(clause) {
+  if (typeof clause !== 'string') return false;
+  const tokens = [];
+  const re = /\s*(\(|\)|`(?:charge_id|ticket_order_id)`|[a-z_]+)\s*/igy;
+  let pos = 0;
+  while (pos < clause.length) {
+    re.lastIndex = pos;
+    const match = re.exec(clause);
+    if (!match) return false;
+    tokens.push(match[1].replace(/`/g, '').toLowerCase());
+    pos = re.lastIndex;
   }
-  const connection = await db.getConnection();
+  let i = 0;
+  const atom = () => {
+    if (tokens[i] === '(') {
+      i++;
+      const node = or();
+      if (tokens[i++] !== ')') throw new Error('paréntesis');
+      return node;
+    }
+    const column = tokens[i++];
+    if (!['charge_id', 'ticket_order_id'].includes(column) || tokens[i++] !== 'is') throw new Error('predicado');
+    const not = tokens[i] === 'not';
+    if (not) i++;
+    if (tokens[i++] !== 'null') throw new Error('null');
+    return values => not ? !values[column] : values[column]; // true significa NULL
+  };
+  const and = () => {
+    let left = atom();
+    while (tokens[i] === 'and') {
+      i++;
+      const previous = left, right = atom();
+      left = values => previous(values) && right(values);
+    }
+    return left;
+  };
+  const or = () => {
+    let left = and();
+    while (tokens[i] === 'or') {
+      i++;
+      const previous = left, right = and();
+      left = values => previous(values) || right(values);
+    }
+    return left;
+  };
   try {
+    const expression = or();
+    return i === tokens.length && [false, true].every(a => [false, true].every(b =>
+      expression({ charge_id: a, ticket_order_id: b }) === (a !== b)));
+  } catch {
+    return false;
+  }
+}
+
+function versionAtLeast(parts, required) {
+  for (let i = 0; i < required.length; i++) {
+    if (parts[i] !== required[i]) return parts[i] > required[i];
+  }
+  return true;
+}
+
+export async function inspectServer(connection) {
+  const [rows] = await connection.query('SELECT VERSION() AS version, @@version_comment AS version_comment, DATABASE() AS database_name');
+  const { version = '', version_comment: comment = '', database_name: database } = rows[0] || {};
+  if (!database) throw new Error('DATABASE_URL debe seleccionar una base de datos.');
+  if (/tidb/i.test(`${version} ${comment}`)) throw new Error('TiDB no está verificado para esta migración.');
+  const isMaria = /mariadb/i.test(version);
+  const match = isMaria ? /^(?:5\.5\.5-)?(\d+)\.(\d+)\.(\d+)[^\s]*mariadb/i.exec(version) : /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  const parts = match?.slice(1).map(Number);
+  if (!parts || !versionAtLeast(parts, isMaria ? [10, 2, 1] : [8, 0, 16])) {
+    throw new Error('La migración requiere MySQL 8.0.16+ o MariaDB 10.2.1+ con CHECK efectivos.');
+  }
+  // No inferir que un motor compatible es MySQL por su número de versión.
+  if (!isMaria && !/mysql (community|enterprise) server/i.test(comment)) {
+    throw new Error('No se ha identificado un servidor MySQL oficial ni MariaDB; no se puede verificar CHECK con seguridad.');
+  }
+  try {
+    const [fk] = await connection.query('SELECT @@SESSION.foreign_key_checks AS enabled');
+    if (Number(fk[0]?.enabled) !== 1) throw new Error('foreign_key_checks está desactivado en la sesión');
+    if (isMaria) {
+      const [check] = await connection.query('SELECT @@SESSION.check_constraint_checks AS enabled');
+      if (Number(check[0]?.enabled) !== 1) throw new Error('check_constraint_checks está desactivado en la sesión');
+      // En versiones antiguas de MariaDB esta tabla puede no existir. Fallar ANTES del DDL.
+      await connection.query('SELECT CONSTRAINT_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE 1=0');
+    } else {
+      // MySQL oficial no tiene check_constraint_checks: CHECK se habilita por
+      // restricción. La columna ENFORCED se verifica individualmente más abajo.
+      await connection.query('SELECT CONSTRAINT_SCHEMA, CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE 1=0');
+      await connection.query('SELECT TABLE_SCHEMA, TABLE_NAME, CONSTRAINT_NAME, CONSTRAINT_TYPE, ENFORCED FROM information_schema.TABLE_CONSTRAINTS WHERE 1=0');
+    }
+  } catch (error) {
+    throw new Error(`No se puede verificar CHECK y claves foráneas activas o sus metadatos antes del DDL: ${error.message}`);
+  }
+  return { isMaria };
+}
+
+async function checkEngines(connection, tableNames) {
+  const [rows] = await connection.query(`SELECT TABLE_NAME AS name, TABLE_TYPE AS type, ENGINE AS engine
+    FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?)`, [tableNames]);
+  const found = new Set();
+  for (const row of rows) {
+    found.add(row.name);
+    if (row.type !== 'BASE TABLE' || String(row.engine).toLowerCase() !== 'innodb') {
+      throw new Error(`La tabla existente ${row.name} no es una tabla InnoDB; revisar antes de migrar.`);
+    }
+  }
+  return found;
+}
+
+async function checkNamedIndexes(connection, existing, requireAll) {
+  for (const [table, name] of requiredIndexes) {
+    if (!existing.has(table)) {
+      if (requireAll) throw new Error(`Falta la tabla ${table}.`);
+      continue;
+    }
+    const [rows] = await connection.query(`SELECT COLUMN_NAME AS column_name, SEQ_IN_INDEX AS seq,
+      NON_UNIQUE AS non_unique, SUB_PART AS sub_part FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? ORDER BY SEQ_IN_INDEX`, [table, name]);
+    if (!rows.length && !requireAll) continue;
+    if (rows.length !== 2 || rows.some((r, i) => r.column_name !== ['id', 'family_id'][i] ||
+        Number(r.seq) !== i + 1 || Number(r.non_unique) !== 0 || r.sub_part != null)) {
+      throw new Error(`El índice ${name} de ${table} no es UNIQUE (id, family_id) completo.`);
+    }
+  }
+}
+
+async function checkExistingParents(connection, existing) {
+  const parents = [
+    ['families', ['id']],
+    ['users', ['id']],
+    ['charges', ['id', 'family_id']],
+    ['ticket_orders', ['id', 'family_id']],
+    ['transfer_proofs', ['id', 'family_id']],
+  ];
+  for (const [table, names] of parents) {
+    if (!existing.has(table)) continue;
+    const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type,
+      IS_NULLABLE AS nullable, CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation, EXTRA AS extra
+      FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [table]);
+    const byName = new Map(columns.map(c => [c.name, c]));
+    for (const name of names) {
+      const c = byName.get(name);
+      const isProofId = table === 'transfer_proofs' && name === 'id';
+      const typeOK = isProofId
+        ? /^char\(36\)$/i.test(c?.type || '') && c?.charset === 'ascii' && c?.collation === 'ascii_bin'
+        : /^bigint(?:\(\d+\))? unsigned$/i.test(c?.type || '');
+      if (!c || !typeOK || c.nullable !== 'NO' || /generated/i.test(c.extra || '')) {
+        throw new Error(`La columna referenciada ${table}.${name} no coincide con la definición segura esperada.`);
+      }
+    }
+    const [pk] = await connection.query(`SELECT COLUMN_NAME AS name, SEQ_IN_INDEX AS seq, SUB_PART AS sub_part
+      FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX`, [table]);
+    if (pk.length !== 1 || pk[0].name !== 'id' || Number(pk[0].seq) !== 1 || pk[0].sub_part != null) {
+      throw new Error(`La clave primaria de ${table} debe ser exactamente id.`);
+    }
+  }
+  if (existing.has('manual_bank_references')) {
+    const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, EXTRA AS extra
+      FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'reference_hash'`, ['manual_bank_references']);
+    const c = columns[0];
+    const [pk] = await connection.query(`SELECT COLUMN_NAME AS name, SEQ_IN_INDEX AS seq, SUB_PART AS sub_part
+      FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX`, ['manual_bank_references']);
+    if (columns.length !== 1 || !/^binary\(32\)$/i.test(c.type) || c.nullable !== 'NO' || /generated/i.test(c.extra || '') ||
+        pk.length !== 1 || pk[0].name !== 'reference_hash' || Number(pk[0].seq) !== 1 || pk[0].sub_part != null) {
+      throw new Error('manual_bank_references requiere reference_hash BINARY(32) NOT NULL como única clave primaria.');
+    }
+  }
+}
+
+async function checkLinkTable(connection, isMaria) {
+  const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type,
+    IS_NULLABLE AS nullable, CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation, EXTRA AS extra
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [linkTable]);
+  const byName = new Map(columns.map(c => [c.name, c]));
+  for (const [name, nullable] of [['proof_id', 'NO'], ['family_id', 'NO'], ['charge_id', 'YES'], ['ticket_order_id', 'YES']]) {
+    const c = byName.get(name);
+    const typeOK = name === 'proof_id'
+      ? /^char\(36\)$/i.test(c?.type || '') && c?.charset === 'ascii' && c?.collation === 'ascii_bin'
+      : /^bigint(?:\(\d+\))? unsigned$/i.test(c?.type || '');
+    if (!c || !typeOK || c.nullable !== nullable || /generated/i.test(c.extra || '')) {
+      throw new Error(`La columna ${linkTable}.${name} no coincide con la definición segura esperada.`);
+    }
+  }
+  const [pk] = await connection.query(`SELECT COLUMN_NAME AS name, SEQ_IN_INDEX AS seq, SUB_PART AS sub_part
+    FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX`, [linkTable]);
+  if (pk.length !== 1 || pk[0].name !== 'proof_id' || Number(pk[0].seq) !== 1 || pk[0].sub_part != null) {
+    throw new Error(`La clave primaria de ${linkTable} debe ser exactamente proof_id.`);
+  }
+  const [fks] = await connection.query(`SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name,
+    k.REFERENCED_TABLE_NAME AS parent_table, k.REFERENCED_COLUMN_NAME AS parent_column,
+    k.ORDINAL_POSITION AS position, r.UPDATE_RULE AS update_rule, r.DELETE_RULE AS delete_rule
+    FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+      ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_SCHEMA = DATABASE()
+    ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION`, [linkTable]);
+  const groups = new Map();
+  for (const row of fks) groups.set(row.name, [...(groups.get(row.name) || []), row]);
+  const expected = [
+    ['transfer_proofs', ['proof_id', 'family_id'], ['id', 'family_id'], 'CASCADE'],
+    ['families', ['family_id'], ['id'], 'RESTRICT'],
+    ['charges', ['charge_id', 'family_id'], ['id', 'family_id'], 'RESTRICT'],
+    ['ticket_orders', ['ticket_order_id', 'family_id'], ['id', 'family_id'], 'RESTRICT'],
+  ];
+  for (const [parent, from, to, onDelete] of expected) {
+    const ok = [...groups.values()].some(rows => rows.length === from.length && rows.every((r, i) =>
+      r.parent_table === parent && r.column_name === from[i] && r.parent_column === to[i] &&
+      Number(r.position) === i + 1 && ['RESTRICT', 'NO ACTION'].includes(r.update_rule) &&
+      (onDelete === 'RESTRICT' ? ['RESTRICT', 'NO ACTION'].includes(r.delete_rule) : r.delete_rule === onDelete)));
+    if (!ok) throw new Error(`Falta una clave foránea segura de ${linkTable} a ${parent}.`);
+  }
+  let checks;
+  if (isMaria) {
+    [checks] = await connection.query(`SELECT CHECK_CLAUSE AS clause FROM information_schema.CHECK_CONSTRAINTS
+      WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?`, [linkTable, checkName]);
+  } else {
+    [checks] = await connection.query(`SELECT c.CHECK_CLAUSE AS clause, t.ENFORCED AS enforced
+      FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c
+        ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME
+      WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = ? AND t.CONSTRAINT_NAME = ? AND t.CONSTRAINT_TYPE = 'CHECK'`, [linkTable, checkName]);
+  }
+  if (checks.length !== 1 || (!isMaria && checks[0].enforced !== 'YES') || !isExactlyOneCheck(checks[0].clause)) {
+    throw new Error(`El CHECK ${checkName} falta, no está activo o no expresa exactamente un destino; revisar manualmente.`);
+  }
+  // Comprobar también filas insertadas cuando las restricciones pudieron estar desactivadas.
+  const [invalid] = await connection.query(`SELECT 1 FROM transfer_proof_payment_links l
+    LEFT JOIN transfer_proofs p ON p.id = l.proof_id AND p.family_id = l.family_id
+    LEFT JOIN families f ON f.id = l.family_id
+    LEFT JOIN charges c ON c.id = l.charge_id AND c.family_id = l.family_id
+    LEFT JOIN ticket_orders o ON o.id = l.ticket_order_id AND o.family_id = l.family_id
+    WHERE (l.charge_id IS NULL) = (l.ticket_order_id IS NULL) OR p.id IS NULL OR f.id IS NULL
+      OR (l.charge_id IS NOT NULL AND c.id IS NULL) OR (l.ticket_order_id IS NOT NULL AND o.id IS NULL) LIMIT 1`);
+  if (invalid.length) throw new Error(`Hay filas inválidas o referencias huérfanas en ${linkTable}; reconciliar antes de migrar.`);
+}
+
+// STATISTICS contiene una fila por componente, también para índices funcionales
+// (COLUMN_NAME NULL) y prefijos. Ni uno ni otro es un UNIQUE de columna completa.
+async function indexesOf(connection, table) {
+  const [rows] = await connection.query(`SELECT INDEX_NAME AS name, COLUMN_NAME AS column_name,
+    SEQ_IN_INDEX AS seq, NON_UNIQUE AS non_unique, SUB_PART AS sub_part
+    FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+    ORDER BY INDEX_NAME, SEQ_IN_INDEX`, [table]);
+  const groups = new Map();
+  for (const row of rows) groups.set(row.name, [...(groups.get(row.name) || []), row]);
+  return groups;
+}
+
+function isFullUniqueColumn(rows, column) {
+  return rows?.length === 1 && rows[0].column_name === column && Number(rows[0].seq) === 1 &&
+    Number(rows[0].non_unique) === 0 && rows[0].sub_part == null;
+}
+
+// COLUMN_DEFAULT de MariaDB es una expresión SQL (NULL o literal entre
+// comillas); MySQL devuelve el valor literal. Rechazar expresiones y escapes
+// ambiguos en vez de interpretar SQL procedente de metadatos. Los literales se
+// emiten en hexadecimal para no depender de NO_BACKSLASH_ESCAPES ni de la sesión.
+function defaultLiteral(c, isMaria, label) {
+  let value = c.default_value;
+  if (isMaria) {
+    if (value == null || value === 'NULL') return 'NULL';
+    if (typeof value !== 'string' || !/^'(?:[^'\\]|'')*'$/su.test(value)) {
+      throw new Error(`${label} tiene un DEFAULT no literal o ambiguo; revisar manualmente antes del DDL.`);
+    }
+    value = value.slice(1, -1).replace(/''/g, "'");
+  } else if (value == null) return 'NULL';
+  if (typeof value !== 'string') throw new Error(`${label} tiene un DEFAULT incompatible; revisar antes del DDL.`);
+  const hex = Buffer.from(value, 'utf8').toString('hex');
+  return hex ? `0x${hex}` : "''";
+}
+
+async function stripeColumnPreflight(connection, spec, isMaria, requireBinary = false, requireIndex = false) {
+  const { table, column, index } = spec;
+  const label = `${table}.${column}`;
+  const [columns] = await connection.query(`SELECT COLUMN_TYPE AS type, IS_NULLABLE AS nullable,
+    CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation, EXTRA AS extra,
+    COLUMN_DEFAULT AS default_value, COLUMN_COMMENT AS comment, GENERATION_EXPRESSION AS generation_expression
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`, [table, column]);
+  const c = columns[0];
+  if (columns.length !== 1 || !/^varchar\(255\)$/i.test(c?.type || '') || c.nullable !== 'YES' ||
+      c.charset !== 'utf8mb4' || !(requireBinary ? ['utf8mb4_bin'] : ['utf8mb4_bin', 'utf8mb4_unicode_ci']).includes(c.collation) ||
+      (c.extra || '') !== '' || (c.comment || '') !== '' || (c.generation_expression || '') !== '') {
+    throw new Error(`${label} debe ser VARCHAR(255) NULL utf8mb4_bin o histórico utf8mb4_unicode_ci, sin propiedades adicionales; revisar antes del DDL.`);
+  }
+  const defaultSql = defaultLiteral(c, isMaria, label);
+  // Una FK en cualquiera de los extremos podría impedir el ALTER o cambiar
+  // semántica de referencias. Nunca se reconstruye automáticamente.
+  const [fks] = await connection.query(`SELECT 1 FROM information_schema.KEY_COLUMN_USAGE
+    WHERE (TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL)
+       OR (REFERENCED_TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = ? AND REFERENCED_COLUMN_NAME = ?) LIMIT 1`,
+  [table, column, table, column]);
+  if (fks.length) throw new Error(`${label} participa en una clave foránea; revisar antes del DDL.`);
+  if (c.collation === 'utf8mb4_unicode_ci') {
+    // No interpretar expresiones arbitrarias ni presumir que son independientes
+    // de la collation: una columna generada o CHECK podría cambiar de valor o
+    // comportamiento aunque el VARCHAR original conserve sus bytes.
+    const [generated] = await connection.query(`SELECT 1 FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND (EXTRA LIKE '%VIRTUAL GENERATED%'
+        OR EXTRA LIKE '%STORED GENERATED%' OR GENERATION_EXPRESSION <> '') LIMIT 1`, [table]);
+    const [checks] = await connection.query(`SELECT 1 FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'CHECK' LIMIT 1`, [table]);
+    if (generated.length || checks.length) throw new Error(`${label} tiene dependencias CHECK o columnas generadas en su tabla; revisar antes del DDL.`);
+  }
+  const indexes = await indexesOf(connection, table);
+  // Los nombres de índices son insensibles a mayúsculas en MySQL/MariaDB. Un
+  // homónimo incompatible es error incluso si hay otro índice equivalente.
+  const named = [...indexes].find(([name]) => name.toLowerCase() === index);
+  if (named && !isFullUniqueColumn(named[1], column)) {
+    throw new Error(`El índice ${index} de ${table} es incompatible; debe ser UNIQUE de ${column} completo y de una sola columna.`);
+  }
+  // Usar la collation DESTINO, incluyendo su tratamiento de espacios, no la
+  // histórica. NULL se excluye como en UNIQUE; no mostrar IDs en el error.
+  const [duplicates] = await connection.query(`SELECT 1 FROM \`${table}\` WHERE \`${column}\` IS NOT NULL
+    GROUP BY \`${column}\` COLLATE utf8mb4_bin HAVING COUNT(*) > 1 LIMIT 1`);
+  if (duplicates.length) throw new Error(`Hay valores duplicados no NULL en ${label}; revisar manualmente antes del DDL.`);
+  const present = [...indexes.values()].some(rows => isFullUniqueColumn(rows, column));
+  if (requireIndex && !present) throw new Error(`Falta el índice UNIQUE completo de ${label}.`);
+  return { column: c, defaultSql, indexes, present };
+}
+
+async function migrateStripeColumns(connection, isMaria) {
+  for (const spec of stripeColumns) {
+    const { table, column, index } = spec;
+    let before = await stripeColumnPreflight(connection, spec, isMaria);
+    if (before.column.collation === 'utf8mb4_unicode_ci') {
+      // La lista de nombres es fija; DEFAULT se construye sin interpolar SQL de
+      // la BD. No se cambia ni posición, ni contenido, ni índices existentes.
+      await connection.query(`ALTER TABLE \`${table}\` MODIFY COLUMN \`${column}\` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL DEFAULT ${before.defaultSql}`);
+      const after = await stripeColumnPreflight(connection, spec, isMaria, true);
+      if (before.column.default_value !== after.column.default_value ||
+          JSON.stringify([...before.indexes]) !== JSON.stringify([...after.indexes])) {
+        throw new Error(`No se han conservado DEFAULT e índices de ${table}.${column}; inspeccionar antes de reintentar.`);
+      }
+      before = after;
+    }
+    // Releer antes de ADD: no duplicar un índice equivalente y detectar de
+    // nuevo duplicados o un homónimo incompatible. Exige ventana sin escritores.
+    before = await stripeColumnPreflight(connection, spec, isMaria, true);
+    if (!before.present) await connection.query(`ALTER TABLE \`${table}\` ADD UNIQUE KEY \`${index}\` (\`${column}\`)`);
+  }
+}
+
+async function checkManualTable(connection, existing) {
+  for (const parent of ['families', 'users', 'charges']) {
+    if (!existing.has(parent)) throw new Error(`Falta ${parent}, referenciada por ${manualTable}.`);
+  }
+  const [columns] = await connection.query(`SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type,
+    IS_NULLABLE AS nullable, CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation,
+    EXTRA AS extra, COLUMN_DEFAULT AS default_value
+    FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [manualTable]);
+  const byName = new Map(columns.map(c => [c.name, c]));
+  const bigint = /^bigint(?:\(\d+\))? unsigned$/i;
+  const expected = [
+    ['id', bigint, 'NO'], ['reference', /^char\(43\)$/i, 'NO', 'ascii', 'ascii_bin'],
+    ['family_id', bigint, 'NO'], ['user_id', bigint, 'NO'], ['charge_id', bigint, 'NO'],
+    ['mode', /^enum\('payment','subscription'\)$/i, 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+    ['state', /^enum\('open','reconciled','needs_review','cancelled'\)$/i, 'NO', 'utf8mb4', 'utf8mb4_unicode_ci'],
+    ['consent_version', /^varchar\(64\)$/i, 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+    ['consent_text', /^varchar\(1024\)$/i, 'YES', 'utf8mb4', 'utf8mb4_unicode_ci'],
+    ['consented_at_utc', /^datetime$/i, 'YES'],
+    ['stripe_payment_intent_id', /^varchar\(255\)$/i, 'YES', 'utf8mb4', 'utf8mb4_bin'],
+    ['stripe_subscription_id', /^varchar\(255\)$/i, 'YES', 'utf8mb4', 'utf8mb4_bin'],
+    ['created_at_utc', /^datetime$/i, 'NO'], ['reconciled_at_utc', /^datetime$/i, 'YES'],
+  ];
+  if (columns.length !== expected.length) throw new Error(`Las columnas de ${manualTable} no coinciden con el diseño esperado.`);
+  for (const [name, type, nullable, charset, collation] of expected) {
+    const c = byName.get(name);
+    if (!c || !type.test(c.type || '') || c.nullable !== nullable || /generated/i.test(c.extra || '') ||
+        (charset && (c.charset !== charset || c.collation !== collation)) ||
+        (name === 'id' && !/auto_increment/i.test(c.extra || ''))) {
+      throw new Error(`La columna ${manualTable}.${name} no coincide con la definición segura esperada.`);
+    }
+  }
+  // MariaDB devuelve los literales DEFAULT entre comillas; MySQL, sin ellas.
+  if (String(byName.get('state').default_value).replace(/^'(.*)'$/, '$1') !== 'open') {
+    throw new Error(`El valor predeterminado de ${manualTable}.state no coincide con el diseño.`);
+  }
+  const indexes = await indexesOf(connection, manualTable);
+  if (!isFullUniqueColumn(indexes.get('PRIMARY'), 'id')) throw new Error(`La clave primaria de ${manualTable} debe ser exactamente id.`);
+  for (const column of ['reference', 'charge_id', 'stripe_payment_intent_id', 'stripe_subscription_id']) {
+    if (![...indexes.values()].some(rows => isFullUniqueColumn(rows, column))) {
+      throw new Error(`Falta UNIQUE completo de ${manualTable}.${column}.`);
+    }
+  }
+  if (![...indexes.values()].some(rows => rows[0]?.column_name === 'family_id' && Number(rows[0].seq) === 1 && rows[0].sub_part == null)) {
+    throw new Error(`Falta un índice completo por familia en ${manualTable}.`);
+  }
+  const [fks] = await connection.query(`SELECT k.CONSTRAINT_NAME AS name, k.COLUMN_NAME AS column_name,
+    k.REFERENCED_TABLE_NAME AS parent_table, k.REFERENCED_COLUMN_NAME AS parent_column,
+    k.REFERENCED_TABLE_SCHEMA AS parent_schema, DATABASE() AS current_schema,
+    k.ORDINAL_POSITION AS position, r.UPDATE_RULE AS update_rule, r.DELETE_RULE AS delete_rule
+    FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+      ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+    WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+    ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION`, [manualTable]);
+  const groups = new Map();
+  for (const row of fks) groups.set(row.name, [...(groups.get(row.name) || []), row]);
+  if (groups.size !== 3) throw new Error(`Las claves foráneas de ${manualTable} no coinciden con el diseño seguro.`);
+  for (const [column, parent] of [['family_id', 'families'], ['user_id', 'users'], ['charge_id', 'charges']]) {
+    if (![...groups.values()].some(rows => rows.length === 1 && rows[0].column_name === column &&
+        rows[0].parent_schema === rows[0].current_schema && rows[0].parent_table === parent &&
+        rows[0].parent_column === 'id' && Number(rows[0].position) === 1 &&
+        ['RESTRICT', 'NO ACTION'].includes(rows[0].update_rule) && ['RESTRICT', 'NO ACTION'].includes(rows[0].delete_rule))) {
+      throw new Error(`Falta una clave foránea segura de ${manualTable}.${column} a ${parent}.`);
+    }
+  }
+  const [invalid] = await connection.query(`SELECT 1 FROM stripe_manual_intents m
+    LEFT JOIN families f ON f.id = m.family_id LEFT JOIN users u ON u.id = m.user_id
+    LEFT JOIN charges c ON c.id = m.charge_id AND c.family_id = m.family_id
+    WHERE f.id IS NULL OR u.id IS NULL OR c.id IS NULL OR m.mode NOT IN ('payment','subscription')
+      OR m.state NOT IN ('open','reconciled','needs_review','cancelled') LIMIT 1`);
+  if (invalid.length) throw new Error(`Hay filas inválidas o referencias huérfanas en ${manualTable}; revisar manualmente.`);
+}
+
+export async function verifySchema(connection, isMaria, tableNames, requireAll = false) {
+  const existing = await checkEngines(connection, tableNames);
+  if (requireAll) {
+    for (const name of tableNames) if (!existing.has(name)) throw new Error(`Falta la tabla ${name} después del DDL.`);
+  }
+  await checkExistingParents(connection, existing);
+  await checkNamedIndexes(connection, existing, requireAll);
+  // Inspeccionar todas las columnas existentes ANTES de cualquier DDL, incluso
+  // si una de las otras tablas aún no existe y será creada después.
+  for (const spec of stripeColumns) {
+    if (existing.has(spec.table)) await stripeColumnPreflight(connection, spec, isMaria, requireAll, requireAll);
+  }
+  if (existing.has(manualTable)) await checkManualTable(connection, existing);
+  else if (requireAll) throw new Error(`Falta la tabla ${manualTable}.`);
+  if (existing.has(linkTable)) await checkLinkTable(connection, isMaria);
+  else if (requireAll) throw new Error(`Falta la tabla ${linkTable}.`);
+}
+
+async function main() {
+  if (!process.env.DATABASE_URL) {
+    console.error('Falta DATABASE_URL. Configúrala en el entorno de Node.js de Plesk.');
+    process.exitCode = 1;
+    return;
+  }
+  const { default: db } = await import('../server/lib/db.js');
+  let connection, transactionStarted = false, ddlStarted = false;
+  try {
+    const migrations = [];
+    const tableNames = new Set();
+    for (const filename of files) {
+      const sql = (await fs.readFile(path.join(root, 'database', filename), 'utf8')).replace(/^\s*--.*$/gm, '');
+      const statements = sql.split(/;\s*(?:\n|$)/).map(x => x.trim()).filter(Boolean);
+      for (const statement of statements) {
+        const match = /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+`?([a-z_]+)`?/i.exec(statement);
+        if (match) tableNames.add(match[1]);
+      }
+      migrations.push(...statements);
+    }
+    connection = await db.getConnection();
+    const { isMaria } = await inspectServer(connection);
+    await verifySchema(connection, isMaria, [...tableNames]);
+    console.warn('Aviso: el DDL confirma implícitamente y puede bloquear tablas. Hacer copia y planificar ventana; un error posterior no revierte el esquema ya aplicado.');
+    console.warn('CHECK y claves foráneas se verifican solo en esta sesión: deben estar activos en todas las sesiones escritoras. Evitar cambios y escrituras concurrentes durante la migración.');
+    // PREPARE y variables de sesión requieren la misma conexión dedicada.
+    ddlStarted = true;
+    for (const statement of migrations) await connection.query(statement);
+    // El UNIQUE también rechaza duplicados que aparezcan entre lectura y DDL.
+    // Sigue siendo imprescindible una ventana sin escrituras ni cambios DDL.
+    await migrateStripeColumns(connection, isMaria);
+    // Revalidar la sesión, restricciones y esquema real tras CREATE IF NOT EXISTS.
+    await inspectServer(connection);
+    await verifySchema(connection, isMaria, [...tableNames], true);
     await connection.beginTransaction();
+    transactionStarted = true;
     const [mark] = await connection.execute('INSERT IGNORE INTO app_migrations (migration_key) VALUES (?)', ['2026-cartero-real-draft']);
     if (mark.affectedRows === 1) {
       await connection.execute(`INSERT INTO events
@@ -33,16 +500,19 @@ try {
       console.log('Creado un borrador no publicado del Cartero Real para que la asociación confirme los datos.');
     }
     await connection.commit();
+    transactionStarted = false;
+    console.log(`Esquema comprobado: ${migrations.length} tablas o instrucciones. No se han borrado datos deliberadamente.`);
   } catch (error) {
-    await connection.rollback();
-    throw error;
+    if (transactionStarted) {
+      try { await connection.rollback(); } catch (rollbackError) { console.error('No se pudo revertir la transacción de datos:', rollbackError.message); }
+    }
+    console.error('No se pudo preparar el esquema:', error.message);
+    if (ddlStarted) console.error('El DDL ya ejecutado puede haber confirmado cambios; inspeccionar el esquema antes de reintentar.');
+    process.exitCode = 1;
   } finally {
-    connection.release();
+    if (connection) connection.release();
+    await db.end();
   }
-  console.log(`Esquema comprobado: ${statementCount} tablas o instrucciones. No se han borrado datos.`);
-} catch (error) {
-  console.error('No se pudo preparar el esquema:', error.message);
-  process.exitCode = 1;
-} finally {
-  await db.end();
 }
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
