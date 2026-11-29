@@ -437,12 +437,14 @@ async function checkManualTable(connection, existing) {
 }
 
 // IF NOT EXISTS tampoco repara las tablas compartidas con la conciliación Stripe.
-// Este contrato es deliberadamente el del v1.2.0 publicado, no el de una BD
-// hipotética: no se transforma ninguna de estas tablas salvo las tres columnas
-// históricas ya tratadas por stripeColumnPreflight/migrateStripeColumns.
+// v1.2.0 creó IDs binarios en instalaciones nuevas, pero conservó otras siete
+// columnas unicode_ci del esquema original. No convertirlas: el runtime de
+// pagos verifica por separado las collations que necesita antes de operar.
+// Solo las tres columnas ya tratadas por stripeColumnPreflight pueden alterarse.
 const sharedCol = (type, nullable = false, collation = null, defaultValue = nullable ? 'null' : 'none') =>
   ({ type, nullable, collation, defaultValue });
 const sharedBigint = 'bigint unsigned', sharedInt = 'int unsigned', sharedText = 'utf8mb4_unicode_ci', sharedId = 'utf8mb4_bin';
+const sharedHistoricalId = 'historical-id';
 const sharedStripeTables = {
   families: {
     columns: {
@@ -450,7 +452,7 @@ const sharedStripeTables = {
       phone: sharedCol('varchar(40)', false, sharedText, ''),
       status: sharedCol("enum('pending','active','inactive')", false, sharedText, 'pending'),
       payment_method: sharedCol("enum('manual','card')", false, sharedText, 'manual'),
-      stripe_customer_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_customer_id: sharedCol('varchar(255)', true, sharedHistoricalId),
       stripe_subscription_id: sharedCol('varchar(255)', true, 'migrating'),
       created_at: sharedCol('datetime', false, null, 'now'), updated_at: sharedCol('datetime', false, null, 'now-update'),
     },
@@ -461,7 +463,7 @@ const sharedStripeTables = {
       id: sharedCol(sharedBigint), event_id: sharedCol(sharedBigint), family_id: sharedCol(sharedBigint),
       member_qty: sharedCol(sharedInt), guest_qty: sharedCol(sharedInt), amount_cents: sharedCol(sharedInt),
       status: sharedCol("enum('pending','paid','expired','cancelled','refunded','needs_review')", false, sharedText, 'pending'),
-      stripe_session_id: sharedCol('varchar(255)', true, sharedId), expires_at: sharedCol('datetime', true),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedHistoricalId), expires_at: sharedCol('datetime', true),
       created_at: sharedCol('datetime', false, null, 'now'),
     },
     pk: 'id', unique: [['stripe_session_id']], allowedUnique: [['id', 'family_id']],
@@ -473,9 +475,9 @@ const sharedStripeTables = {
       ticket_order_id: sharedCol(sharedBigint, true), amount_cents: sharedCol(sharedInt),
       provider: sharedCol("enum('manual','stripe')", false, sharedText),
       status: sharedCol("enum('pending','paid','failed','refunded','needs_review')", false, sharedText, 'pending'),
-      stripe_session_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedHistoricalId),
       stripe_payment_intent_id: sharedCol('varchar(255)', true, 'migrating'),
-      stripe_invoice_id: sharedCol('varchar(255)', true, sharedId), reference: sharedCol('varchar(255)', true, sharedText),
+      stripe_invoice_id: sharedCol('varchar(255)', true, sharedHistoricalId), reference: sharedCol('varchar(255)', true, sharedText),
       paid_at: sharedCol('datetime', true), created_at: sharedCol('datetime', false, null, 'now'),
     },
     pk: 'id', unique: [['stripe_session_id'], ['stripe_invoice_id']], migratingUnique: 'stripe_payment_intent_id',
@@ -487,7 +489,7 @@ const sharedStripeTables = {
       consent_version: sharedCol('varchar(64)', false, sharedText), consent_text: sharedCol('text', false, sharedText),
       consented_at_utc: sharedCol('datetime'), trial_end: sharedCol(sharedBigint), session_expires_at: sharedCol(sharedBigint),
       state: sharedCol("enum('created','open','completed','expired','cancelled','needs_review')", false, sharedText, 'created'),
-      stripe_session_id: sharedCol('varchar(255)', true, sharedId), stripe_customer_id: sharedCol('varchar(255)', true, sharedId),
+      stripe_session_id: sharedCol('varchar(255)', true, sharedHistoricalId), stripe_customer_id: sharedCol('varchar(255)', true, sharedHistoricalId),
       stripe_subscription_id: sharedCol('varchar(255)', true, 'migrating'),
       created_at_utc: sharedCol('datetime'), updated_at_utc: sharedCol('datetime'),
     },
@@ -495,7 +497,7 @@ const sharedStripeTables = {
     fks: [['family_id', 'families'], ['user_id', 'users']],
   },
   stripe_events: {
-    columns: { event_id: sharedCol('varchar(255)', false, sharedId), event_type: sharedCol('varchar(120)', false, sharedText),
+    columns: { event_id: sharedCol('varchar(255)', false, sharedHistoricalId), event_type: sharedCol('varchar(120)', false, sharedText),
       processed_at: sharedCol('datetime', false, null, 'now') },
     pk: 'event_id', unique: [], fks: [],
   },
@@ -548,7 +550,8 @@ async function checkSharedStripeTable(connection, table, spec, isMaria, requireA
       : extra === (name === 'id' && table !== 'stripe_events' ? 'auto_increment' : '');
     const collationOK = expected.collation === 'migrating'
       ? (requireAll ? c?.collation === sharedId : [sharedId, sharedText].includes(c?.collation))
-      : (c?.collation || null) === expected.collation;
+      : expected.collation === sharedHistoricalId ? [sharedId, sharedText].includes(c?.collation)
+        : (c?.collation || null) === expected.collation;
     if (!c || type !== expected.type || c.nullable !== (expected.nullable ? 'YES' : 'NO') ||
         !collationOK || !extraOK || !sharedDefaultMatches(c.default_value, expected.defaultValue, isMaria)) {
       throw new Error(`La columna ${table}.${name} no coincide con el contrato compartido de Stripe.`);

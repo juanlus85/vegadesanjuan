@@ -13,6 +13,17 @@ import mysql from 'mysql2/promise';
 // con socket privado. Nunca lee DATABASE_URL ni otras credenciales del entorno.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const revision = 'a49ffe12c8de6453dfdeef008690f8c681b4f2a0';
+const originalRevision = '75fcf7b470c29e36de6e6cbeee2fc754a9fb2763';
+const historicalIds = [
+  ['families', 'stripe_customer_id'], ['ticket_orders', 'stripe_session_id'],
+  ['payments', 'stripe_session_id'], ['payments', 'stripe_invoice_id'],
+  ['subscription_attempts', 'stripe_session_id'], ['subscription_attempts', 'stripe_customer_id'],
+  ['stripe_events', 'event_id'],
+];
+const convertedIds = [
+  ['families', 'stripe_subscription_id'], ['payments', 'stripe_payment_intent_id'],
+  ['subscription_attempts', 'stripe_subscription_id'],
+];
 const mysqlPromise = createRequire(import.meta.url).resolve('mysql2/promise');
 const binaries = ['/usr/sbin/mariadbd', '/usr/bin/mariadb-install-db'];
 const installed = binaries.every(file => { try { accessSync(file); return true; } catch { return false; } });
@@ -54,7 +65,7 @@ async function tableNames(connection) {
 async function columnNames(connection, tables) {
   const result = {};
   for (const table of tables) {
-    const [rows] = await connection.execute(`SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
+    const [rows] = await connection.query(`SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION`, [table]);
     result[table] = rows.map(row => row.name);
   }
@@ -102,7 +113,8 @@ const fixtures = `
   INSERT INTO subscription_attempts (id,family_id,user_id,consent_version,consent_text,consented_at_utc,trial_end,session_expires_at,state,stripe_subscription_id,created_at_utc,updated_at_utc)
     VALUES (101,102,103,'v-sintética','Consentimiento sintético','2099-01-01',1,2,'completed','sub_SYNTHETIC_ATTEMPT','2099-01-01','2099-01-01');
   UPDATE ticket_orders SET stripe_session_id='cs_SYNTHETIC_102' WHERE id=102;
-  UPDATE payments SET stripe_session_id='cs_SYNTHETIC_102' WHERE id=103;
+  UPDATE families SET stripe_customer_id='cus_SYNTHETIC_FAMILY' WHERE id=102;
+  UPDATE payments SET stripe_session_id='cs_SYNTHETIC_102', stripe_invoice_id='in_SYNTHETIC_103' WHERE id=103;
   UPDATE subscription_attempts SET stripe_session_id='cs_SYNTHETIC_SUB', stripe_customer_id='cus_SYNTHETIC' WHERE id=101;
   INSERT INTO stripe_events (event_id,event_type) VALUES ('evt_SYNTHETIC_LEGACY','synthetic.only');
   INSERT INTO stripe_manual_intents (id,reference,family_id,user_id,charge_id,mode,state,created_at_utc)
@@ -162,6 +174,12 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       await writeFile(join(oldRoot, file), shown.stdout);
     }
     assert.equal(JSON.parse(await readFile(join(oldRoot, 'package.json'), 'utf8')).version, '1.2.0');
+    const originalSql = [];
+    for (const file of ['database/schema.sql', 'database/subscriptions.sql']) {
+      const shown = run('/usr/bin/git', ['show', `${originalRevision}:${file}`], { cwd: root, env });
+      successful(shown, `git show SQL original ${file}`);
+      originalSql.push(shown.stdout);
+    }
     // Solo se reutilizan las dependencias instaladas; los SQL y el código del
     // migrador/base histórica proceden exclusivamente de ese commit.
     await symlink(join(root, 'node_modules'), join(oldRoot, 'node_modules'), 'dir');
@@ -179,9 +197,10 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       catch (error) { last = error; await sleep(50); }
     }
     assert.ok(sql, `No arrancó MariaDB privada: ${last?.message || await readFile(join(dir, 'db.log'), 'utf8').catch(() => '')}`);
-    const [[identity]] = await sql.query('SELECT @@datadir AS datadir, @@socket AS socket, VERSION() AS version');
+    const [[identity]] = await sql.query('SELECT @@datadir AS datadir, @@socket AS socket, @@skip_networking AS skip_networking, VERSION() AS version');
     assert.equal(resolve(identity.datadir), resolve(datadir));
     assert.equal(identity.socket, socket);
+    assert.equal(Number(identity.skip_networking), 1);
     assert.match(identity.version, /mariadb/i);
     t.diagnostic(`MariaDB ${identity.version}; commit ${revision}; ${historicalFiles.length} SQL/scripts históricos mediante git show; socket privado sin red.`);
 
@@ -190,11 +209,25 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       const args = [...(preload ? ['--require', preload] : []), 'scripts/migrate.js'];
       return run(process.execPath, args, { cwd, env: safeEnv(dir, { DATABASE_URL: url }) });
     };
-    async function makeLegacy(database) {
+    async function assertIdCollations(pairs, expected) {
+      for (const [table, column] of pairs) {
+        // No reutilizar un statement preparado después de USE de otra BD.
+        const [[row]] = await sql.query(`SELECT COLLATION_NAME AS collation FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?`, [table, column]);
+        assert.equal(row?.collation, expected, `${table}.${column}`);
+      }
+    }
+    async function makeLegacy(database, original = true) {
       await sql.query(`CREATE DATABASE ${quote(database)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
       await sql.query(`USE ${quote(database)}`);
       assert.deepEqual(await tableNames(sql), [], 'la base histórica empieza vacía');
+      if (original) {
+        for (const statement of originalSql) await sql.query(statement);
+        await assertIdCollations([...historicalIds, ...convertedIds], 'utf8mb4_unicode_ci');
+      }
       successful(migrate(oldRoot, database), 'migrador exacto v1.2.0');
+      await assertIdCollations(historicalIds, original ? 'utf8mb4_unicode_ci' : 'utf8mb4_bin');
+      await assertIdCollations(convertedIds, 'utf8mb4_bin');
       await sql.query(fixtures);
       return { tables: await tableNames(sql), columns: await columnNames(sql, await tableNames(sql)) };
     }
@@ -202,6 +235,7 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
     const database = 'synthetic_v120_upgrade';
     const legacy = await makeLegacy(database);
     const before = await snapshot(sql, legacy.tables, legacy.columns);
+    const definitionsBefore = await definitions(sql, legacy.tables);
     assert.ok(legacy.tables.includes('transfer_proof_data'));
     assert.ok(legacy.tables.includes('event_manual_orders'));
     assert.equal(before.transfer_proof_payment_links.length, 2);
@@ -215,6 +249,9 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       const afterNames = await tableNames(sql);
       for (const name of legacy.tables) assert.ok(afterNames.includes(name), `falta tabla histórica ${name}`);
       assert.deepEqual(await snapshot(sql, legacy.tables, legacy.columns), before);
+      assert.deepEqual(await definitions(sql, legacy.tables), definitionsBefore, 'no cambia el DDL histórico');
+      await assertIdCollations(historicalIds, 'utf8mb4_unicode_ci');
+      await assertIdCollations(convertedIds, 'utf8mb4_bin');
       const [[linked]] = await sql.query(`SELECT COUNT(*) AS n FROM transfer_proof_payment_links l
         JOIN transfer_proofs p ON p.id=l.proof_id AND p.family_id=l.family_id
         JOIN transfer_proof_data d ON d.proof_id=p.id
@@ -291,6 +328,51 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       assert.deepEqual(await snapshot(sql, names), rows);
     });
 
+    await t.test('v1.2.0 creada desde cero conserva identificadores binarios', async () => {
+      const name = 'synthetic_v120_fresh';
+      const old = await makeLegacy(name, false);
+      const data = await snapshot(sql, old.tables), ddl = await definitions(sql, old.tables);
+      successful(migrate(root, name), 'actualización de v1.2.0 desde cero');
+      await assertIdCollations([...historicalIds, ...convertedIds], 'utf8mb4_bin');
+      assert.deepEqual(await snapshot(sql, old.tables), data);
+      assert.deepEqual(await definitions(sql, old.tables), ddl);
+    });
+
+    await t.test('pagos de eventos mantienen controles estrictos de esquema y transacción', async () => {
+      const { eventCardTransaction, assertEventCardSchema } = await import('../server/lib/event-card-config.js');
+      const { default: applicationPool } = await import('../server/lib/db.js');
+      t.after(() => applicationPool.end()); // Nunca se usa el pool genérico ni se abre red.
+      const poolFor = name => mysql.createPool({ socketPath: socket, user: 'root', database: name, connectionLimit: 1 });
+      const historicalPool = poolFor(database);
+      const freshPool = poolFor('synthetic_v120_fresh');
+      try {
+        // Migrar no equivale a habilitar cobros: las sesiones históricas no
+        // binarias siguen rechazadas dentro de la transacción de creación.
+        await assert.rejects(eventCardTransaction(historicalPool, assertEventCardSchema),
+          error => error.status === 503 && /esquema/.test(error.message));
+        await eventCardTransaction(freshPool, assertEventCardSchema);
+      } finally {
+        await historicalPool.end();
+        await freshPool.end();
+      }
+      for (const [label, command] of [
+        ['sin modo estricto', "SET SESSION sql_mode=''"],
+        ['sin claves foráneas', 'SET SESSION foreign_key_checks=0'],
+        ['sin unicidad', 'SET SESSION unique_checks=0'],
+        ['sin CHECK', 'SET SESSION check_constraint_checks=0'],
+      ]) {
+        const pool = poolFor('synthetic_v120_fresh');
+        try {
+          const connection = await pool.getConnection();
+          await connection.query(command);
+          let called = false;
+          await assert.rejects(eventCardTransaction({ getConnection: async () => connection }, async () => { called = true; }),
+            error => error.status === 503 && /transacción/.test(error.message), label);
+          assert.equal(called, false, `${label}: no se inició el trabajo de pago`);
+        } finally { await pool.end(); }
+      }
+    });
+
     await t.test('collations históricas autorizadas se convierten preservando datos y UNIQUE', async () => {
       const name = 'synthetic_stripe_legacy_collations';
       const old = await makeLegacy(name);
@@ -303,7 +385,7 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       assert.deepEqual(await snapshot(sql, old.tables, old.columns), rows);
       for (const [table, column] of [['families','stripe_subscription_id'], ['payments','stripe_payment_intent_id'],
         ['subscription_attempts','stripe_subscription_id']]) {
-        const [[c]] = await sql.execute(`SELECT COLLATION_NAME AS collation FROM information_schema.COLUMNS
+        const [[c]] = await sql.query(`SELECT COLLATION_NAME AS collation FROM information_schema.COLUMNS
           WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?`, [table, column]);
         assert.equal(c.collation, 'utf8mb4_bin', `${table}.${column}`);
       }
@@ -316,16 +398,19 @@ test('actualización v1.2.0 real en MariaDB efímera: datos, idempotencia y DDL 
       const old = await makeLegacy(name);
       const originalData = await snapshot(sql, old.tables);
       const cases = [
-        ['cliente Stripe de familia con collation insensible', 'ALTER TABLE families MODIFY stripe_customer_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL',
-          'ALTER TABLE families MODIFY stripe_customer_id VARCHAR(255) COLLATE utf8mb4_bin NULL', /families\.stripe_customer_id/],
+        ...historicalIds.map(([table, column]) => {
+          const nullable = table === 'stripe_events' ? 'NOT NULL' : 'NULL';
+          return [`${table}.${column} con collation no publicada`,
+            `ALTER TABLE ${quote(table)} MODIFY ${quote(column)} VARCHAR(255) COLLATE utf8mb4_general_ci ${nullable}`,
+            `ALTER TABLE ${quote(table)} MODIFY ${quote(column)} VARCHAR(255) COLLATE utf8mb4_unicode_ci ${nullable}`,
+            new RegExp(`${table}\\.${column}`)];
+        }),
         ['orden incompatible de método de pago de familia', "ALTER TABLE families MODIFY payment_method ENUM('card','manual') NOT NULL DEFAULT 'manual'",
           "ALTER TABLE families MODIFY payment_method ENUM('manual','card') NOT NULL DEFAULT 'manual'", /families\.payment_method/],
         ['enum de pedido incompleto', "ALTER TABLE ticket_orders MODIFY status ENUM('pending','paid') NOT NULL DEFAULT 'pending'",
           "ALTER TABLE ticket_orders MODIFY status ENUM('pending','paid','expired','cancelled','refunded','needs_review') NOT NULL DEFAULT 'pending'", /ticket_orders\.status/],
         ['importe de pedido con signo', 'ALTER TABLE ticket_orders MODIFY amount_cents INT NOT NULL',
           'ALTER TABLE ticket_orders MODIFY amount_cents INT UNSIGNED NOT NULL', /ticket_orders\.amount_cents/],
-        ['sesión de pedido con collation insensible', 'ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_unicode_ci NULL',
-          'ALTER TABLE ticket_orders MODIFY stripe_session_id VARCHAR(255) COLLATE utf8mb4_bin NULL', /ticket_orders\.stripe_session_id/],
         ['sin UNIQUE de sesión de pago', 'ALTER TABLE payments DROP INDEX uq_payment_session',
           'ALTER TABLE payments ADD UNIQUE KEY uq_payment_session (stripe_session_id)', /UNIQUE completo.*payments\.stripe_session_id/],
         ['UNIQUE de prefijo no sirve para sesión', 'ALTER TABLE payments DROP INDEX uq_payment_session, ADD UNIQUE KEY uq_payment_session (stripe_session_id(20))',
@@ -467,6 +552,51 @@ mysql.createPool = function (...args) {
       const retry = migrate(root, name);
       assert.notEqual(retry.status, 0, retry.stdout);
       assert.match(retry.stderr, /payments\.status/);
+      assert.doesNotMatch(retry.stderr, /DDL confirma implícitamente/);
+      assert.deepEqual(await tableNames(sql), names);
+      assert.deepEqual(await definitions(sql, names), ddl);
+      assert.deepEqual(await snapshot(sql, names), rows);
+    });
+
+    await t.test('postflight rechaza collation no publicada y el reintento falla antes de más DDL', async () => {
+      const name = 'synthetic_shared_stripe_collation_postflight';
+      const old = await makeLegacy(name);
+      const rowsBefore = await snapshot(sql, old.tables, old.columns);
+      const preload = join(dir, 'inject-shared-stripe-collation.cjs');
+      await writeFile(preload, `
+const mysql = require(${JSON.stringify(mysqlPromise)});
+const createPool = mysql.createPool;
+mysql.createPool = function (...args) {
+  const pool = createPool.apply(this, args);
+  const getConnection = pool.getConnection.bind(pool);
+  pool.getConnection = async function (...args) {
+    const connection = await getConnection(...args);
+    const query = connection.query.bind(connection);
+    let injected = false;
+    connection.query = async function (sql, ...args) {
+      if (!injected && typeof sql === 'string' && /^CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+\x60?event_card_webhook_events\x60?\\b/i.test(sql)) {
+        injected = true;
+        const result = await query(sql, ...args);
+        await query('ALTER TABLE payments MODIFY stripe_invoice_id VARCHAR(255) COLLATE utf8mb4_general_ci NULL');
+        return result;
+      }
+      return query(sql, ...args);
+    };
+    return connection;
+  };
+  return pool;
+};
+`);
+      const result = migrate(root, name, preload);
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(result.stderr, /payments\.stripe_invoice_id/);
+      assert.match(result.stderr, /DDL ya ejecutado puede haber confirmado cambios/);
+      const names = await tableNames(sql), ddl = await definitions(sql, names), rows = await snapshot(sql, names);
+      assert.ok(names.includes('event_card_webhook_events'));
+      assert.deepEqual(await snapshot(sql, old.tables, old.columns), rowsBefore);
+      const retry = migrate(root, name);
+      assert.notEqual(retry.status, 0, retry.stdout);
+      assert.match(retry.stderr, /payments\.stripe_invoice_id/);
       assert.doesNotMatch(retry.stderr, /DDL confirma implícitamente/);
       assert.deepEqual(await tableNames(sql), names);
       assert.deepEqual(await definitions(sql, names), ddl);
