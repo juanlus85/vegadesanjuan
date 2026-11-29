@@ -51,6 +51,22 @@ async function withApp(fn) {
 }
 const post = (request, data = valid, options = {}) => request('/admin/families/v2', { method: 'POST', data, ...options });
 
+test('alta administrativa conserva dirección obligatoria y admite detalles de vivienda omitidos', async () => withApp(async (fake, request) => {
+  for (const address of ['Madrid, Valparaíso', 'Madrid, Valparaíso, letra B', 'Madrid, n.º 7, Valparaíso, bloque 3, piso Bajo, letra A']) {
+    const result = await post(request, { ...valid, address });
+    assert.equal(result.status, 201);
+    assert.equal(fake.state.families.find(family => family.id === result.json.id).address, address);
+  }
+  const initial = structuredClone(fake.state), connections = fake.connections;
+  for (const address of [undefined, null, '', '   ', 'x'.repeat(256), 'Madrid\u0000, Valparaíso']) {
+    const result = await post(request, { ...valid, address });
+    assert.equal(result.status, 400);
+    assert.equal(result.json.familyCreateRejected, true);
+    assert.deepEqual(fake.state, initial);
+    assert.equal(fake.connections, connections);
+  }
+}));
+
 test('migración de contacto exclusivamente aditiva y sin cuenta', async () => {
   const sql = await readFile(new URL('../database/admin_family_contacts.sql', import.meta.url), 'utf8');
   assert.match(sql, /CREATE TABLE IF NOT EXISTS admin_family_contacts/); assert.match(sql, /ON DELETE CASCADE/); assert.doesNotMatch(sql, /\b(?:ALTER|DROP|INSERT|UPDATE|DELETE FROM)\b/i);

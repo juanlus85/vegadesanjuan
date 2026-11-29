@@ -49,14 +49,18 @@ export function composeAddress(fields: AddressFields): string {
       !(STREETS as readonly string[]).includes(fields.street)) return '';
 
   const isApartment = fields.urbanization !== REAL_DE_VALDOMINA;
-  if (isApartment && (!BLOCKS.includes(fields.block) ||
-      !(FLOORS as readonly string[]).includes(fields.floor) ||
-      !(LETTERS as readonly string[]).includes(fields.letter))) return '';
+  if (isApartment && ((fields.block && !BLOCKS.includes(fields.block)) ||
+      (fields.floor && !(FLOORS as readonly string[]).includes(fields.floor)) ||
+      (fields.letter && !(LETTERS as readonly string[]).includes(fields.letter)))) return '';
 
   // El número es opcional: no añadimos nada si no se ha indicado.
   const number = fields.number.slice(0, NUMBER_MAX_LENGTH).trim().replace(/\s+/g, ' ');
   const parts = [fields.street + (number ? `, n.º ${number}` : ''), fields.urbanization];
-  if (isApartment) parts.push(`bloque ${fields.block}`, `piso ${fields.floor}`, `letra ${fields.letter}`);
+  if (isApartment) {
+    if (fields.block) parts.push(`bloque ${fields.block}`);
+    if (fields.floor) parts.push(`piso ${fields.floor}`);
+    if (fields.letter) parts.push(`letra ${fields.letter}`);
+  }
   return parts.join(', ');
 }
 
@@ -99,20 +103,20 @@ export default function RegistrationAddress({ onChange }: RegistrationAddressPro
         </label>
       </div>
       {needsApartment && <div className="registration-address__apartment">
-        <label>Bloque *
-          <select required value={fields.block} onChange={event => change('block', event.target.value)}>
+        <label><span>Bloque <span className="registration-address__optional">(opcional)</span></span>
+          <select value={fields.block} onChange={event => change('block', event.target.value)}>
             <option value="">Selecciona un bloque</option>
             {BLOCKS.map(option => <option key={option} value={option}>{option}</option>)}
           </select>
         </label>
-        <label>Piso *
-          <select required value={fields.floor} onChange={event => change('floor', event.target.value)}>
+        <label><span>Piso <span className="registration-address__optional">(opcional)</span></span>
+          <select value={fields.floor} onChange={event => change('floor', event.target.value)}>
             <option value="">Selecciona un piso</option>
             {FLOORS.map(option => <option key={option} value={option}>{option}</option>)}
           </select>
         </label>
-        <label>Letra *
-          <select required value={fields.letter} onChange={event => change('letter', event.target.value)}>
+        <label><span>Letra <span className="registration-address__optional">(opcional)</span></span>
+          <select value={fields.letter} onChange={event => change('letter', event.target.value)}>
             <option value="">Selecciona una letra</option>
             {LETTERS.map(option => <option key={option} value={option}>{option}</option>)}
           </select>

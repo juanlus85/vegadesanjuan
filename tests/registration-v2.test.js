@@ -183,6 +183,25 @@ async function withApp(fn) {
 
 const post = (request, path, data) => request(path, { method: 'POST', data });
 
+test('alta pública conserva dirección obligatoria y admite detalles de vivienda omitidos', async () => {
+  await withApp(async (fake, request) => {
+    for (const [index, address] of ['Madrid, Valparaíso', 'Madrid, Valparaíso, piso Bajo', 'Madrid, n.º 7, Valparaíso, bloque 3, piso Bajo, letra A'].entries()) {
+      const result = await post(request, '/auth/register/v2', { ...base, address, email: `direccion-${index}@example.invalid` });
+      assert.equal(result.status, 201);
+      assert.equal(result.json.family.address, address);
+      assert.equal(fake.state.families.find(family => family.id === result.json.family.id).address, address);
+    }
+    const initial = structuredClone(fake.state), connections = fake.connections;
+    for (const address of [undefined, null, '', '   ', 'x'.repeat(256), 'Madrid\u0000, Valparaíso']) {
+      const result = await post(request, '/auth/register/v2', { ...base, address });
+      assert.equal(result.status, 400);
+      assert.equal(result.json.registrationRejected, true);
+      assert.deepEqual(fake.state, initial);
+      assert.equal(fake.connections, connections);
+    }
+  });
+});
+
 test('la migración es exclusivamente aditiva e incluye cascadas, sin tocar justificantes', async () => {
   const sql = await readFile(new URL('../database/registration_details.sql', import.meta.url), 'utf8');
   const runner = await readFile(new URL('../scripts/migrate.js', import.meta.url), 'utf8');
