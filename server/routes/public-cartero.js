@@ -411,7 +411,8 @@ router.get('/admin/events/:eventId/public-orders/overview', requireAdmin, wrap(a
     await lockedAdmin(conn,req,admin);
     // schemaGate comprueba que order_id es único: este JOIN no multiplica pedidos.
     const [rows] = await conn.execute(`SELECT o.id,o.event_id,o.status,o.declared_member,o.adult_qty,o.child_qty,o.guest_qty,o.amount_cents,
-      o.full_name,o.email,o.phone,o.payment_method,o.delivered,o.created_at,(p.order_id IS NOT NULL) AS has_proof
+      o.full_name,o.email,o.phone,o.urbanization,o.street,o.street_number,o.block,o.floor,o.letter,
+      o.payment_method,o.delivered,o.created_at,(p.order_id IS NOT NULL) AS has_proof
       FROM public_event_orders o LEFT JOIN public_event_proofs p ON p.order_id=o.id
       WHERE o.event_id=? ORDER BY o.id DESC LIMIT 50001`,[eventId]);
     if (rows.length > 50000) throw new HttpError(503, 'Demasiados pedidos para mostrar el resumen completo.');
@@ -492,16 +493,45 @@ router.post('/admin/events/:eventId/public-orders/:orderId/cancel', strictOrigin
 }));
 router.post('/admin/events/:eventId/public-orders/:orderId/deliver', strictOrigin, jsonOnly, requireAdmin, wrap(async (req,res) => {
   const eventId = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId);
-  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length !== 1 || req.body.delivered !== true) throw new HttpError(400, 'Confirma la entrega de las entradas.');
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length !== 1 || typeof req.body.delivered !== 'boolean') throw new HttpError(400, 'Indica si las entradas se han entregado.');
+  const delivered = req.body.delivered;
   await limits(req,'admin',null,0);
   const replay = await transaction(db, async conn => {
     const {order:o,admin} = await lockAdminOrder(conn,req,eventId,orderId);
-    if (o.status !== 'paid') throw new HttpError(409, 'Solo se entregan entradas de pedidos con pago confirmado.');
-    if (Number(o.delivered) === 1) return true;
-    await conn.execute('UPDATE public_event_orders SET delivered=1,delivered_at=UTC_TIMESTAMP(),delivered_by=? WHERE id=?',[admin,orderId]);
-    await conn.execute("INSERT INTO audit_log (user_id,action,entity_type,entity_id,details) VALUES (?,'public_order_delivered','public_event_order',?,NULL)",[admin,String(orderId)]); return false;
+    if (delivered) {
+      if (o.status !== 'paid') throw new HttpError(409, 'Solo se entregan entradas de pedidos con pago confirmado.');
+      if (Number(o.delivered) === 1) return true;
+      await conn.execute('UPDATE public_event_orders SET delivered=1,delivered_at=UTC_TIMESTAMP(),delivered_by=? WHERE id=?',[admin,orderId]);
+      await conn.execute("INSERT INTO audit_log (user_id,action,entity_type,entity_id,details) VALUES (?,'public_order_delivered','public_event_order',?,NULL)",[admin,String(orderId)]); return false;
+    }
+    if (Number(o.delivered) === 0 && o.delivered_at == null && o.delivered_by == null) return true;
+    if (Number(o.delivered) !== 1) throw new HttpError(409, 'El estado de entrega requiere revisión.');
+    await conn.execute('UPDATE public_event_orders SET delivered=0,delivered_at=NULL,delivered_by=NULL WHERE id=?',[orderId]);
+    await conn.execute("INSERT INTO audit_log (user_id,action,entity_type,entity_id,details) VALUES (?,'public_order_delivery_corrected','public_event_order',?,NULL)",[admin,String(orderId)]); return false;
   });
-  res.json({ok:true,delivered:true,replay});
+  res.json({ok:true,delivered,replay});
+}));
+router.post('/admin/events/:eventId/public-orders/:orderId/address', strictOrigin, jsonOnly, requireAdmin, wrap(async (req,res) => {
+  const eventId = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId), b = req.body;
+  const fields = ['urbanization','street','street_number','block','floor','letter'];
+  if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).length !== fields.length || fields.some(k => !Object.hasOwn(b,k))) throw new HttpError(400, 'Datos de dirección no válidos.');
+  // Los mismos límites, controles y normalización que la creación del pedido.
+  const address = {
+    urbanization:clean(b.urbanization,'Urbanización',160,true), street:clean(b.street,'Calle',160,true),
+    street_number:clean(b.street_number,'Número',40,true), block:clean(b.block ?? '','Bloque',40),
+    floor:clean(b.floor ?? '','Piso',40), letter:clean(b.letter ?? '','Letra',40),
+  };
+  await limits(req,'admin',null,0);
+  const replay = await transaction(db, async conn => {
+    const {order:o,admin} = await lockAdminOrder(conn,req,eventId,orderId);
+    if (fields.every(k => o[k] === address[k])) return true;
+    await conn.execute('UPDATE public_event_orders SET urbanization=?,street=?,street_number=?,block=?,floor=?,letter=? WHERE id=?',
+      fields.map(k => address[k]).concat(orderId));
+    // La auditoría identifica la corrección, pero no guarda la dirección ni otros datos personales.
+    await conn.execute("INSERT INTO audit_log (user_id,action,entity_type,entity_id,details) VALUES (?,'public_order_address_corrected','public_event_order',?,NULL)",[admin,String(orderId)]);
+    return false;
+  });
+  res.json({ok:true,orderId,replay});
 }));
 // No reflejar errores SQL, rutas de disco, cabeceras, tokens ni cuerpos. Los
 // mensajes HttpError de este módulo y transaction son constantes controladas.

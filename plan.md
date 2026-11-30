@@ -1,5 +1,9 @@
 # Vega de San Juan — plan de implementación
 
+## Dirección y entrega en la tabla
+
+La tabla mostrará urbanización, calle y número disponibles; los pedidos familiares mostrarán el domicilio registrado de la familia. Permitirá marcar entregas y corregir una marca errónea, con confirmación y las mismas reglas de pago, permisos y auditoría. La dirección de las reservas públicas podrá corregirse en su ficha, sin alterar cantidades ni importes.
+
 ## Gestión de reservas por evento
 
 En Eventos, el administrador abrirá un submenú de reservas para cada evento. Un resumen y una tabla consolidarán los pedidos públicos y los realizados por familias con cuenta, sin sumar las confirmaciones de asistencia. Se distinguirá la condición de socio declarada públicamente de la cuenta de socio. El resumen contará reservas vigentes y sus entradas, sin cancelaciones ni pedidos caducados o reembolsados; los desgloses históricos desconocidos se mostrarán como tales. Se indicará que los pedidos no son personas únicas. La tabla ofrecerá filtros, exportación segura de los resultados filtrados y acceso al detalle y a sus justificantes. La conciliación de cada pago y la entrega reutilizarán los controles, permisos, bloqueos y auditoría existentes, sin registrar cobros reales durante el desarrollo. La interfaz se adaptará al móvil.

@@ -6,6 +6,11 @@ export type EventReservationsOverviewProps = {
   eventId: number;
   userId: number;
   memberOrders: Record<string, any>[];
+  memberBusy: boolean;
+  memberUncertain: Record<string, boolean>;
+  onPublicBusyChange: (busy: boolean) => void;
+  onPublicUpdated: () => void;
+  onMemberDelivery: (id: string, delivered: boolean) => void;
   onOpenPublic: (id: string) => void;
   onOpenMember: (id: string) => void;
 };
@@ -18,6 +23,8 @@ type Row = {
   name: string;
   phone: string | null;
   email: string | null;
+  address: string | null;
+  deliveryTrackingReady: boolean;
   condition: 'account' | 'declared-member' | 'declared-nonmember';
   status: Status;
   occupies: boolean;
@@ -119,6 +126,13 @@ function optionalText(value: unknown): string | null {
 function expectedEvent(value: unknown, eventId: number) {
   if (positiveId(value) !== String(eventId)) throw new Error('event');
 }
+function publicAddress(row: Record<string, unknown>): string | null {
+  const fields = ['urbanization', 'street', 'street_number', 'block', 'floor', 'letter'].map(key => optionalText(row[key])?.trim() || '');
+  if (!fields.some(Boolean)) return null;
+  const [urbanization, street, number, block, floor, letter] = fields;
+  return [`Urbanización: ${urbanization || 'no disponible o no indicada'}`, `Calle: ${street || 'no disponible o no indicada'}`, `Número: ${number || 'no disponible o no indicado'}`,
+    ...(block ? [`Bloque: ${block}`] : []), ...(floor ? [`Piso: ${floor}`] : []), ...(letter ? [`Letra: ${letter}`] : [])].join(' · ');
+}
 function parsePublic(data: unknown, eventId: number): Row[] {
   const body = record(data);
   if (body.ok !== true || !Array.isArray(body.orders)) throw new Error('format');
@@ -132,7 +146,7 @@ function parsePublic(data: unknown, eventId: number): Row[] {
     const member = flag(row.declared_member), delivered = flag(row.delivered), proof = flag(row.has_proof);
     const adult = quantity(row.adult_qty), child = quantity(row.child_qty), guest = quantity(row.guest_qty);
     const amount = quantity(row.amount_cents);
-    if (!id || seen.has(id) || member === null || delivered === null || proof === null ||
+    if (!id || seen.has(id) || member === null || (row.delivered != null && delivered === null) || proof === null ||
       typeof row.full_name !== 'string' || typeof row.email !== 'string' || typeof row.phone !== 'string' ||
       (row.created_at !== null && typeof row.created_at !== 'string') ||
       (row.payment_method !== 'transfer' && row.payment_method !== 'bizum')) throw new Error('order');
@@ -140,11 +154,12 @@ function parsePublic(data: unknown, eventId: number): Row[] {
     const categoryQty = add(adult, child);
     return {
       id, origin: 'public', name: row.full_name.trim() || 'Nombre no indicado', phone: row.phone.trim() || null, email: row.email.trim() || null,
+      address: publicAddress(row), deliveryTrackingReady: delivered !== null,
       condition: member ? 'declared-member' : 'declared-nonmember', status,
       occupies: status === 'pending' || status === 'paid' || status === 'needs_review',
       memberQty: categoryQty, adultQty: adult, childQty: child, guestQty: guest,
       totalQty: add(categoryQty, guest), amountCents: amount,
-      delivery: delivered ? 'delivered' : 'unmarked', proof,
+      delivery: delivered === null ? 'no-record' : delivered ? 'delivered' : 'unmarked', proof,
       method: row.payment_method === 'transfer' ? 'Transferencia' : 'Bizum', breakdownReview: false,
     };
   });
@@ -166,7 +181,7 @@ function parseMembers(data: unknown, eventId: number): Row[] {
     const detailedGuest = optionalQuantity(row.guestQty);
     const name = optionalText(row.family_users);
     const phone = optionalText(row.phone);
-    optionalText(row.address);
+    const address = optionalText(row.address);
     if (row.orderMethod !== undefined && row.orderMethod !== null && row.orderMethod !== 'manual' && row.orderMethod !== 'card') throw new Error('method');
     if (row.paymentMethod !== undefined && row.paymentMethod !== null && row.paymentMethod !== 'transfer' && row.paymentMethod !== 'bizum') throw new Error('method');
     const mismatch = row.cardAttemptMismatch === undefined || row.cardAttemptMismatch === null ? null : flag(row.cardAttemptMismatch);
@@ -181,7 +196,9 @@ function parseMembers(data: unknown, eventId: number): Row[] {
     const method = mismatch === true ? 'Requiere revisión' : row.orderMethod === 'card' ? 'Tarjeta' :
       row.orderMethod === 'manual' ? row.paymentMethod === 'transfer' ? 'Transferencia' : row.paymentMethod === 'bizum' ? 'Bizum' : 'Manual (método desconocido)' : 'No disponible';
     return {
-      id, origin: 'member', name: name?.trim() || `Familia #${familyId}`, phone: phone?.trim() || null, email: null, condition: 'account', status, occupies,
+      id, origin: 'member', name: name?.trim() || `Familia #${familyId}`, phone: phone?.trim() || null, email: null,
+      address: address?.trim() || null, deliveryTrackingReady: tracking === true && row.cardAttemptTrackingAvailable === true && mismatch === false,
+      condition: 'account', status, occupies,
       memberQty: members, adultQty: coherent ? adult : null, childQty: coherent ? child : null,
       guestQty: guest, totalQty: add(members, guest), amountCents: amount, delivery, proof: null, method,
       breakdownReview: mismatch === true || (adult !== null && child !== null && add(adult, child) !== members) || (detailedGuest !== null && detailedGuest !== guest),
@@ -224,6 +241,20 @@ function summarize(rows: Row[]): Summary {
 }
 const money = (cents: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(cents / 100);
 const visiblePage = () => document.visibilityState === 'visible' && document.hasFocus();
+const publicLockKey = (eventId: number, id: string) => `vv-public-cartero-order-review-v1:${eventId}:${id}`;
+function publicLock(eventId: number, id: string): string | null {
+  try { return localStorage.getItem(publicLockKey(eventId, id)); } catch { return 'storage-unavailable'; }
+}
+function writePublicLock(eventId: number, id: string) {
+  const key = publicLockKey(eventId, id);
+  localStorage.setItem(key, 'deliver');
+  if (localStorage.getItem(key) !== 'deliver') throw new Error('storage');
+}
+function removePublicLock(eventId: number, id: string) {
+  const key = publicLockKey(eventId, id);
+  localStorage.removeItem(key);
+  if (localStorage.getItem(key) !== null) throw new Error('storage');
+}
 class SessionError extends Error {}
 async function assertAdminSession(userId: number, signal: AbortSignal) {
   let response: Response;
@@ -232,7 +263,7 @@ async function assertAdminSession(userId: number, signal: AbortSignal) {
     if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) throw new Error('session');
     const data = record(await response.json());
     const user = record(data.user);
-    if (data.ok !== true || positiveId(user.id) !== String(userId) || user.role !== 'admin') throw new Error('session');
+    if (data.ok !== true || user.id !== userId || user.role !== 'admin') throw new Error('session');
   } catch {
     if (signal.aborted) throw new Error('aborted');
     throw new SessionError('No se pudo confirmar la sesión de administración. Inicia sesión de nuevo o vuelve a intentarlo.');
@@ -267,7 +298,7 @@ export default function EventReservationsOverview(props: EventReservationsOvervi
   return <Overview key={`${props.eventId}:${props.userId}`} {...props} />;
 }
 
-function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }: EventReservationsOverviewProps) {
+function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, onPublicBusyChange, onPublicUpdated, onMemberDelivery, onOpenPublic, onOpenMember }: EventReservationsOverviewProps) {
   const [foreground, setForeground] = useState(visiblePage);
   const [revision, setRevision] = useState(0);
   const [publicRows, setPublicRows] = useState<Row[] | null>(null);
@@ -275,6 +306,11 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [publicBusy, setPublicBusy] = useState('');
+  const [actionMessage, setActionMessage] = useState<{ kind: 'error' | 'success'; text: string; reviewId?: string } | null>(null);
+  const [accessBlocked, setAccessBlocked] = useState(false);
+  const [publicUncertain, setPublicUncertain] = useState<Record<string, boolean>>({});
+  const [locksVersion, setLocksVersion] = useState(0);
   const [query, setQuery] = useState('');
   const [condition, setCondition] = useState('all');
   const [status, setStatus] = useState('all');
@@ -284,6 +320,7 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
   const generation = useRef(0);
   const controllers = useRef(new Set<AbortController>());
   const exportingRef = useRef(false);
+  const publicBusyRef = useRef(false);
   const viewRef = useRef<unknown>(null);
   // Comprobar tras el await de exportación que los filtros y las fuentes no cambiaron.
   const viewIdentity = useMemo(() => ({}), [publicRows, memberOrders, query, condition, status, delivery]);
@@ -315,17 +352,18 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
       setPublicRows(null); setForeground(true); setRevision(value => value + 1);
     };
     const visibility = () => document.visibilityState === 'hidden' ? pause() : resume();
+    const storage = (event: StorageEvent) => { if (!event.key || event.key.startsWith('vv-public-cartero-order-review-v1:')) setLocksVersion(value => value + 1); };
     window.addEventListener('blur', pause); window.addEventListener('focus', resume);
     window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);
-    document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('visibilitychange', visibility); window.addEventListener('storage', storage);
     return () => {
       window.removeEventListener('blur', pause); window.removeEventListener('focus', resume);
       window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
-      document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('visibilitychange', visibility); window.removeEventListener('storage', storage);
     };
   }, []);
   useEffect(() => {
-    if (!foreground) return;
+    if (!foreground || accessBlocked) return;
     const controller = new AbortController();
     const started = ++generation.current;
     controllers.current.add(controller);
@@ -356,7 +394,7 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
       }
     })();
     return () => { current = false; window.clearTimeout(timer); controller.abort(); controllers.current.delete(controller); };
-  }, [eventId, userId, foreground, revision]);
+  }, [eventId, userId, foreground, revision, accessBlocked]);
 
   const result = useMemo(() => {
     if (!foreground || loading || publicRows === null) return null;
@@ -371,7 +409,7 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
     if (!result || result.invalid) return [];
     const needle = query.trim().toLocaleLowerCase('es');
     return result.rows.filter(row => {
-      const search = `${row.id} ${row.name} ${row.phone || ''} ${row.email || ''} ${row.origin === 'member' ? 'familiar' : 'público'} ${conditionLabels[row.condition]}`.toLocaleLowerCase('es');
+      const search = `${row.id} ${row.name} ${row.phone || ''} ${row.email || ''} ${row.address || ''} ${row.origin === 'member' ? 'familiar' : 'público'} ${conditionLabels[row.condition]}`.toLocaleLowerCase('es');
       return (!needle || search.includes(needle)) &&
         (condition === 'all' || (condition === 'member' && row.origin === 'member') || (condition === 'public' && row.origin === 'public') || row.condition === condition) &&
         (status === 'all' || row.status === status) &&
@@ -379,8 +417,60 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
     });
   }, [result, query, condition, status, delivery]);
 
+  const changePublicDelivery = async (row: Row, delivered: boolean) => {
+    if (row.origin !== 'public' || publicUncertain[row.id] || publicBusyRef.current || memberBusy || loading || !active.current || !visiblePage() ||
+      !row.deliveryTrackingReady || (delivered ? row.status !== 'paid' || row.delivery !== 'unmarked' : row.delivery !== 'delivered') || publicLock(eventId, row.id)) return;
+    const confirmed = window.confirm(delivered
+      ? `¿Has comprobado que el pedido público #${row.id} está pagado y que sus entradas no se han entregado ya? Se registrará la entrega; no se envían entradas.`
+      : `¿Confirmas corregir el pedido público #${row.id} a NO entregado? Esto solo cambia el registro y no puede deshacer una entrega física. Comprueba antes lo sucedido.`);
+    if (!confirmed || !active.current || !visiblePage() || publicBusyRef.current || publicLock(eventId, row.id)) return;
+    publicBusyRef.current = true; setPublicBusy(row.id); onPublicBusyChange(true); setActionMessage(null);
+    const controller = new AbortController(), started = generation.current;
+    controllers.current.add(controller);
+    const timer = window.setTimeout(() => controller.abort(), 30000);
+    const owned = () => alive.current && active.current && generation.current === started;
+    let sent = false;
+    try {
+      await assertAdminSession(userId, controller.signal);
+      if (!owned() || controller.signal.aborted || !visiblePage()) return;
+      if (publicLock(eventId, row.id)) throw new Error('locked');
+      // El mismo bloqueo que la ficha pública sobrevive a cierres y respuestas perdidas.
+      writePublicLock(eventId, row.id); setLocksVersion(value => value + 1);
+      sent = true;
+      const response = await fetch(`/api/admin/events/${encodeURIComponent(String(eventId))}/public-orders/${encodeURIComponent(row.id)}/deliver`, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ delivered }),
+      });
+      if (response.status === 401 || response.status === 403) throw new SessionError('La sesión de administración ya no es válida.');
+      if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) throw new Error('response');
+      const result = record(await response.json());
+      if (result.ok !== true || result.delivered !== delivered || typeof result.replay !== 'boolean') throw new Error('result');
+      await assertAdminSession(userId, controller.signal);
+      if (!owned() || controller.signal.aborted || !visiblePage()) return;
+      removePublicLock(eventId, row.id); setLocksVersion(value => value + 1);
+      setPublicRows(previous => previous?.map(item => item.id === row.id ? { ...item, delivery: delivered ? 'delivered' : 'unmarked' } : item) || null);
+      setActionMessage({ kind: 'success', text: `Registro de entrega del pedido público #${row.id} actualizado a ${delivered ? 'entregado' : 'no entregado'}. Esta acción no envía entradas ni deshace una entrega física.` });
+      onPublicUpdated();
+    } catch (cause) {
+      if (!owned()) return;
+      if (cause instanceof SessionError) { setPublicRows(null); setAccessBlocked(true); setLoading(false); setError('La sesión no se pudo confirmar. Recarga la página o inicia sesión de nuevo.'); }
+      if (sent) {
+        // Si falló la verificación al retirar el bloqueo, intenta reponerlo y conserva además el bloqueo en memoria.
+        try { if (!publicLock(eventId, row.id)) writePublicLock(eventId, row.id); } catch { /* El almacenamiento no disponible bloquea las acciones. */ }
+        setPublicUncertain(previous => ({ ...previous, [row.id]: true }));
+        setActionMessage({ kind: 'error', reviewId: row.id, text: `Resultado incierto para el pedido público #${row.id}: el registro podría haber cambiado. No repitas la operación. Abre «Ver detalles» para actualizar y revisar el pedido, la entrega y el bloqueo local con administración.` });
+      }
+      else setActionMessage({ kind: 'error', text: cause instanceof SessionError ? cause.message : 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
+    } finally {
+      window.clearTimeout(timer); controllers.current.delete(controller); publicBusyRef.current = false; onPublicBusyChange(false);
+      if (alive.current) setPublicBusy('');
+    }
+  };
+  // La lectura del bloqueo también se actualiza al recibir eventos de otras pestañas.
+  void locksVersion;
   const refresh = () => {
-    if (!active.current) return;
+    if (!active.current || accessBlocked || publicBusyRef.current) return;
     generation.current++;
     controllers.current.forEach(controller => controller.abort());
     controllers.current.clear();
@@ -426,13 +516,14 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
   return <section className="pv-card pv-section-gap pv-reservations" aria-labelledby="pv-reservations-title">
     <div className="pv-card-head pv-reservations__head">
       <div><div className="pv-overline">ASISTENTES · ADMINISTRACIÓN</div><h2 id="pv-reservations-title">Resumen de reservas</h2></div>
-      <button type="button" className="pv-btn pv-btn--secondary" onClick={refresh} disabled={!foreground || loading}>Actualizar información pública</button>
+      <button type="button" className="pv-btn pv-btn--secondary" onClick={refresh} disabled={!foreground || accessBlocked || loading || !!publicBusy}>Actualizar información pública</button>
     </div>
     <p className="pv-note">Los pedidos son operaciones, no personas únicas; las confirmaciones de asistencia (RSVP) no se cuentan. La condición pública de socio o no socio es solo declarada y no está verificada.</p>
     <p className="pv-note">El resumen cuenta los pedidos vigentes de todo el evento, independientemente de los filtros. Para reflejar cambios de estado o entrega, actualiza la información pública y también la lista familiar de asistentes.</p>
     {!foreground && <p role="status" className="pv-note">Información oculta. Al volver se comprobará la sesión y se recargarán los datos públicos.</p>}
     {foreground && loading && <p role="status" className="pv-note">Comprobando la sesión y cargando todas las reservas públicas…</p>}
     {foreground && error && <div className="pv-notice pv-notice--error" role="alert">{error}</div>}
+    {foreground && actionMessage && <div className={`pv-notice pv-notice--${actionMessage.kind}`} role={actionMessage.kind === 'error' ? 'alert' : 'status'}>{actionMessage.text}{actionMessage.reviewId && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!!publicBusy || memberBusy} onClick={() => onOpenPublic(actionMessage.reviewId!)}>Ver detalles para revisión segura</button>}</div>}
     {foreground && !loading && result?.invalid && <div className="pv-notice pv-notice--error" role="alert">La lista familiar está incompleta o contiene datos no válidos. No se muestra ningún resultado parcial; actualiza la lista de asistentes y vuelve a intentarlo.</div>}
     {foreground && !loading && summary && <>
       <div className="pv-reservations__metrics" aria-label="Totales de reservas vigentes">
@@ -454,20 +545,27 @@ function Overview({ eventId, userId, memberOrders, onOpenPublic, onOpenMember }:
         {summary.unknownMemberOrders > 0 && <p className="pv-reservations__warning"><strong>{summary.unknownMemberTickets} entradas de socios con cuenta sin desglose adulto/niño</strong> en {summary.unknownMemberOrders} pedido(s). Las cifras de adultos y niños socios son solo las conocidas; no son totales completos.</p>}
       </div>
       <div className="pv-filters pv-reservations__filters" aria-label="Filtros de pedidos">
-        <label>Buscar<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Nombre, contacto o ID" autoComplete="off" /></label>
+        <label>Buscar<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Nombre, dirección, contacto o ID" autoComplete="off" /></label>
         <label>Origen o condición<select value={condition} onChange={event => setCondition(event.target.value)}><option value="all">Todos</option><option value="member">Familiar</option><option value="public">Público</option><option value="account">Socios con cuenta</option><option value="declared-member">Socios declarados</option><option value="declared-nonmember">No socios declarados</option></select></label>
         <label>Estado<select value={status} onChange={event => setStatus(event.target.value)}><option value="all">Todos</option>{statuses.map(item => <option value={item} key={item}>{statusLabels[item]}</option>)}</select></label>
         <label>Entrega<select value={delivery} onChange={event => setDelivery(event.target.value)}><option value="all">Todas</option><option value="delivered">Marcada como entregada</option><option value="unmarked">Sin marcar como entregada</option><option value="unknown">Sin registro o no disponible</option><option value="no-record">Sin registro histórico</option><option value="unavailable">No disponible</option></select></label>
       </div>
       <div className="pv-reservations__list-head"><p className="pv-note" role="status">{filtered.length} de {result?.rows.length} pedidos coinciden con los filtros, incluidos los no vigentes.</p><button type="button" className="pv-btn pv-btn--secondary" onClick={() => void download()} disabled={exporting || !filtered.length}>{exporting ? 'Comprobando sesión…' : 'Exportar todos los resultados filtrados a CSV'}</button></div>
-      <p className="pv-note">El CSV contiene nombres y otros datos de los pedidos: restringe su acceso y conservación. No incluye correos, teléfonos ni referencias bancarias.</p>
+      <p className="pv-note">El CSV contiene nombres y otros datos de los pedidos: restringe su acceso y conservación. No incluye direcciones, correos, teléfonos ni referencias bancarias.</p>
       {exportError && <div className="pv-notice pv-notice--error" role="alert">{exportError}</div>}
       {filtered.length === 0 ? <div className="pv-empty"><strong>No hay pedidos para estos filtros.</strong><p>Prueba otros filtros o actualiza la información.</p></div> : <div className="pv-reservations__scroll" tabIndex={0} role="region" aria-label="Tabla de pedidos; desplázate horizontalmente para ver todas las columnas">
-        <table className="pv-reservations__table"><caption>Todos los pedidos filtrados del evento</caption><thead><tr><th scope="col">Origen e ID</th><th scope="col">Nombre</th><th scope="col">Contacto</th><th scope="col">Condición y cantidad</th><th scope="col">Adultos / niños</th><th scope="col">Invitados</th><th scope="col">Total</th><th scope="col">Importe</th><th scope="col">Estado</th><th scope="col">Entrega</th><th scope="col">Comprobante público</th><th scope="col">Pago</th><th scope="col">Acción</th></tr></thead><tbody>{filtered.map(row => <tr key={`${row.origin}:${row.id}`}>
-          <td>{row.origin === 'member' ? 'Familiar' : 'Público'} #{row.id}</td><td>{row.name}</td><td>{row.phone || '—'}{row.email && <small>{row.email}</small>}</td><td>{conditionLabels[row.condition]}: {row.memberQty}</td>
+        <table className="pv-reservations__table"><caption>Todos los pedidos filtrados del evento</caption><thead><tr><th scope="col">Origen e ID</th><th scope="col">Nombre</th><th scope="col">Contacto</th><th scope="col">Dirección</th><th scope="col">Condición y cantidad</th><th scope="col">Adultos / niños</th><th scope="col">Invitados</th><th scope="col">Total</th><th scope="col">Importe</th><th scope="col">Estado</th><th scope="col">Entrega</th><th scope="col">Comprobante público</th><th scope="col">Pago</th><th scope="col">Acción</th></tr></thead><tbody>{filtered.map(row => <tr key={`${row.origin}:${row.id}`}>
+          <td>{row.origin === 'member' ? 'Familiar' : 'Público'} #{row.id}</td><td>{row.name}</td><td>{row.phone || '—'}{row.email && <small>{row.email}</small>}</td><td>{row.address || 'No disponible o no indicada'}{row.origin === 'member' && <small>Dirección registrada de la familia</small>}</td><td>{conditionLabels[row.condition]}: {row.memberQty}</td>
           <td>{row.adultQty === null || row.childQty === null ? <>Desconocido ({row.memberQty} sin desglose){row.breakdownReview && <small> Datos contradictorios: revisar</small>}</> : <>{row.adultQty} adultos · {row.childQty} niños</>}</td>
           <td>{row.guestQty}</td><td>{row.totalQty}</td><td>{money(row.amountCents)}</td><td>{statusLabels[row.status]}{!row.occupies && <small> No vigente / no ocupa</small>}</td><td>{deliveryLabels[row.delivery]}</td><td>{row.proof === null ? 'No aplica' : row.proof ? 'Consta' : 'No consta'}</td><td>{row.method}</td>
-          <td><button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" aria-label={`Ver detalles del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`} onClick={() => row.origin === 'member' ? onOpenMember(row.id) : onOpenPublic(row.id)}>Ver detalles</button></td>
+          <td><div className="pv-actions" style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Ver detalles del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`} onClick={() => row.origin === 'member' ? onOpenMember(row.id) : onOpenPublic(row.id)}>Ver detalles</button>
+            {row.origin === 'public' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Editar dirección del pedido público ${row.id}`} onClick={() => onOpenPublic(row.id)}>Editar dirección</button>}
+            {row.status === 'paid' && row.delivery !== 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || !(row.delivery === 'unmarked' || (row.origin === 'member' && row.delivery === 'no-record')) || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? void changePublicDelivery(row, true) : onMemberDelivery(row.id, true)} aria-label={`Entregar entradas del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Entregar entradas</button>}
+            {row.delivery === 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? void changePublicDelivery(row, false) : onMemberDelivery(row.id, false)} aria-label={`Corregir entrega del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Corregir entrega</button>}
+            {row.origin === 'public' && (publicLock(eventId, row.id) || publicUncertain[row.id]) && <small>Bloqueo local: abre el detalle para revisar antes de actuar.</small>}
+            {row.origin === 'member' && memberUncertain[row.id] && <small>Resultado incierto: actualiza asistentes y revisa el pedido antes de actuar.</small>}
+          </div></td>
         </tr>)}</tbody></table>
       </div>}
       <p className="pv-note">Un comprobante disponible no acredita el ingreso. El estado de entrega sin registro o no disponible no significa que las entradas no se hayan entregado.</p>

@@ -17,6 +17,7 @@ type Order = {
 };
 type Page = { orders: Order[]; nextBefore: string | null };
 type Action = 'confirm' | 'deliver' | 'cancel';
+type Address = Pick<Order, 'urbanization' | 'street' | 'street_number' | 'block' | 'floor' | 'letter'>;
 type Message = { kind: 'error' | 'success'; text: string };
 
 const TRANSFER_ACCOUNT = 'ES22 0081 0265 9800 0147 6850';
@@ -64,12 +65,16 @@ const validReference = (value: string): boolean => {
   const reference = value.trim();
   return reference.length > 0 && reference.length <= 255 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(reference) && /[\p{L}\p{N}]/u.test(reference.normalize('NFKC'));
 };
+const addressOf = (order: Order): Address => ({ urbanization: order.urbanization, street: order.street, street_number: order.street_number, block: order.block, floor: order.floor, letter: order.letter });
+const validAddress = (address: Address): boolean =>
+  (Object.keys(address) as (keyof Address)[]).every(key => address[key].length <= (key === 'urbanization' || key === 'street' ? 160 : 40) &&
+    !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(address[key]) && (!['urbanization', 'street', 'street_number'].includes(key) || !!address[key].trim()));
 const lockKey = (eventId: number, orderId: string) => `${lockPrefix}${eventId}:${orderId}`;
 // El bloqueo no guarda datos personales y es solo una protección local de este navegador.
 function readLock(eventId: number, orderId: string): string | null {
   try { return localStorage.getItem(lockKey(eventId, orderId)); } catch { return 'storage-unavailable'; }
 }
-function writeLock(eventId: number, orderId: string, action: Action) {
+function writeLock(eventId: number, orderId: string, action: Action | 'address') {
   localStorage.setItem(lockKey(eventId, orderId), action);
   if (localStorage.getItem(lockKey(eventId, orderId)) !== action) throw new Error('storage');
 }
@@ -155,6 +160,13 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEvent
   const base = `/api/admin/events/${encodeURIComponent(String(eventId))}/public-orders`;
   // El GET directo de justificantes exige al servidor cotejar adminId con la
   // sesión administrativa y aplicar los controles de seguridad. El ID no es una credencial.
+  // Contrato: POST {base}/:orderId/address recibe solo {urbanization, street,
+  // street_number, block, floor, letter}, todos strings recortados. Urbanización y calle
+  // son obligatorias (máx. 160); número obligatorio y bloque, piso y letra opcionales
+  // (máx. 40 cada uno). Sin caracteres Cc/Cf/Cs. El servidor valida también estos datos,
+  // sesión admin y X-Expected-User-Id, origen, X-Requested-With y pertenencia al evento;
+  // audita y actualiza exclusivamente domicilio, sin cambiar otros campos. Debe devolver
+  // JSON {ok:true, orderId} con ID positivo (número o string decimal) idéntico al pedido.
   void locksVersion;
 
   useLayoutEffect(() => {
@@ -282,9 +294,49 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEvent
       else setMessage({ kind: 'error', text: 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
     } finally { finish(); end(startedAt); }
   }
+  async function updateAddress(order: Order, address: Address): Promise<boolean> {
+    if (!validAddress(address) || readLock(eventId, order.id) || !begin()) return false;
+    const { controller, startedAt, finish } = controllerForAction(); setBusy(order.id); setMessage(null);
+    let sent = false;
+    try {
+      await assertAdminSession(userId, controller.signal);
+      if (!isCurrent(controller, startedAt)) return false;
+      if (readLock(eventId, order.id)) throw new Error('locked');
+      // El bloqueo persiste antes del envío y no se retira ante un resultado incierto.
+      writeLock(eventId, order.id, 'address'); setLocksVersion(value => value + 1);
+      setReviewable(previousValue => ({ ...previousValue, [order.id]: false }));
+      sent = true;
+      const response = await fetch(`${base}/${encodeURIComponent(order.id)}/address`, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify(address),
+      });
+      if (response.status === 401 || response.status === 403) throw new SessionError('La sesión de administración ya no es válida.');
+      if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) throw new Error('result');
+      const data: unknown = await response.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('result');
+      const result = data as Record<string, unknown>;
+      if (result.ok !== true || !positiveId(result.orderId) || String(result.orderId) !== order.id) throw new Error('result');
+      await assertAdminSession(userId, controller.signal);
+      if (!isCurrent(controller, startedAt)) return false;
+      removeLock(eventId, order.id); setLocksVersion(value => value + 1);
+      setPage(currentPage => currentPage && ({ ...currentPage, orders: currentPage.orders.map(item => item.id === order.id ? { ...item, ...address } : item) }));
+      setMessage({ kind: 'success', text: `Dirección del pedido #${order.id} guardada.` });
+      try { onUpdated?.(); } catch { setMessage({ kind: 'error', text: `Dirección del pedido #${order.id} guardada, pero no se pudo actualizar el resumen. Actualiza la tabla.` }); }
+      return true;
+    } catch (error) {
+      if (!isOwner(startedAt)) return false;
+      if (sent) {
+        if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); }
+        setMessage({ kind: 'error', text: `Resultado incierto para la dirección del pedido #${order.id}: podría haberse actualizado. No repitas el envío. Actualiza la página, revisa el domicilio y consulta con administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.` });
+      } else if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); setMessage({ kind: 'error', text: error.message }); }
+      else setMessage({ kind: 'error', text: 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
+      return false;
+    } finally { finish(); end(startedAt); }
+  }
   function unlock(order: Order) {
     if (!reviewable[order.id] || busyRef.current || loading) return;
-    if (!window.confirm(`¿Has actualizado y comprobado el pedido #${order.id}, el extracto y la entrega, y consultado con administración que no hay ninguna operación en curso? Retirar el bloqueo local no confirma el resultado.`)) return;
+    if (!window.confirm(readLock(eventId, order.id) === 'address' ? `¿Has actualizado y comprobado el domicilio del pedido #${order.id}, el extracto y la entrega, y consultado con administración que no hay ninguna operación en curso? Retirar el bloqueo local no confirma el resultado.` : `¿Has actualizado y comprobado el pedido #${order.id}, el extracto y la entrega, y consultado con administración que no hay ninguna operación en curso? Retirar el bloqueo local no confirma el resultado.`)) return;
     try { removeLock(eventId, order.id); setLocksVersion(value => value + 1); setReviewable(current => ({ ...current, [order.id]: false })); setMessage({ kind: 'error', text: `Bloqueo local del pedido #${order.id} retirado tras tu revisión. Comprueba de nuevo el estado antes de actuar.` }); }
     catch { setMessage({ kind: 'error', text: 'No se pudo retirar el bloqueo local. No repitas la operación.' }); }
   }
@@ -301,7 +353,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEvent
     {!accessBlocked && <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={refresh} disabled={loading || !!busy || !foreground}>Actualizar esta página</button></div>}
     {visible && <>
       {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).length === 0 ? <p className="pv-note">{selectedOrderId ? 'No se encontró esta reserva. Actualiza el resumen antes de continuar.' : 'No hay reservas públicas en esta página.'}</p> : <div className="pv-stack" style={{ marginTop: 18 }}>
-        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} onMutate={mutate} onUnlock={unlock} />)}
+        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} addressLocked={readLock(eventId, order.id) === 'address'} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} onMutate={mutate} onUpdateAddress={updateAddress} onUnlock={unlock} />)}
       </div>}
       {!selectedOrderId && <><div className="pv-actions" style={{ marginTop: 18 }}>
         <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!previous.length || !!busy} onClick={() => { setPage(null); setCursor(previous[previous.length - 1]); setPrevious(current => current.slice(0, -1)); }}>Página anterior</button>
@@ -313,12 +365,14 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEvent
 }
 
 type CardProps = {
-  order: Order; proofUrl: string; busy: boolean; locked: boolean; storageUnavailable: boolean; reviewable: boolean;
+  order: Order; proofUrl: string; busy: boolean; locked: boolean; addressLocked: boolean; storageUnavailable: boolean; reviewable: boolean;
   onMutate: (order: Order, action: Action, payload: Record<string, unknown>) => Promise<void>;
+  onUpdateAddress: (order: Order, address: Address) => Promise<boolean>;
   onUnlock: (order: Order) => void;
 };
-function OrderCard({ order, proofUrl, busy, locked, storageUnavailable, reviewable, onMutate, onUnlock }: CardProps) {
-  const [mode, setMode] = useState<'confirm' | 'cancel' | null>(null);
+function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavailable, reviewable, onMutate, onUpdateAddress, onUnlock }: CardProps) {
+  const [mode, setMode] = useState<'confirm' | 'cancel' | 'address' | null>(null);
+  const [address, setAddress] = useState<Address>(() => addressOf(order));
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState('');
   const [reviewed, setReviewed] = useState(false);
@@ -329,6 +383,13 @@ function OrderCard({ order, proofUrl, busy, locked, storageUnavailable, reviewab
   const total = order.adult_qty + order.child_qty + order.guest_qty;
   const allowed = !busy && !locked;
   const destination = order.payment_method === 'transfer' ? `Cuenta indicada en esta versión del panel: ${TRANSFER_ACCOUNT}. Titular: ASOC DE VECINOS VEGA DE SAN JUAN. Confirma el destino real del pedido.` : order.payment_method === 'bizum' ? (order.bizum_destination?.trim() ? `Destino registrado: ${order.bizum_destination}` : 'Destino Bizum del pedido no disponible en este listado; compruébalo por otra vía fiable.') : 'Destino no disponible; requiere revisión.';
+  const submitAddress = (event: FormEvent) => {
+    event.preventDefault(); setFormError('');
+    if (!allowed) return;
+    if (!validAddress(address)) { setFormError('Indica urbanización, calle y número válidos; los campos no pueden contener caracteres de control y deben respetar su longitud máxima.'); return; }
+    const cleanAddress: Address = { urbanization: address.urbanization.trim(), street: address.street.trim(), street_number: address.street_number.trim(), block: address.block.trim(), floor: address.floor.trim(), letter: address.letter.trim() };
+    void onUpdateAddress(order, cleanAddress).then(saved => { if (saved) setMode(null); });
+  };
   const submit = (event: FormEvent, action: 'confirm' | 'cancel') => {
     event.preventDefault(); setFormError('');
     if (!allowed) return;
@@ -356,6 +417,19 @@ function OrderCard({ order, proofUrl, busy, locked, storageUnavailable, reviewab
     <p className="pv-note"><strong>Método:</strong> {order.payment_method === 'transfer' ? 'Transferencia' : order.payment_method === 'bizum' ? 'Bizum' : 'No reconocido'}. <strong>Destino:</strong> {destination}</p>
     <p className="pv-note"><strong>Contacto:</strong> {text(order.email)} · {text(order.phone)}</p>
     <p className="pv-note"><strong>Domicilio:</strong> urbanización {text(order.urbanization)} · calle {text(order.street)} · número {text(order.street_number)} · bloque {text(order.block)} · piso {text(order.floor)} · letra {text(order.letter)}</p>
+    <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!allowed} onClick={() => { setAddress(addressOf(order)); setMode(mode === 'address' ? null : 'address'); setFormError(''); }}>Editar dirección</button>
+    {mode === 'address' && <form className="pv-form" onSubmit={submitAddress}>
+      <div className="pv-form-grid">
+        <label>Urbanización<input required maxLength={160} value={address.urbanization} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, urbanization: event.target.value }))} /></label>
+        <label>Calle<input required maxLength={160} value={address.street} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, street: event.target.value }))} /></label>
+        <label>Número<input required maxLength={40} value={address.street_number} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, street_number: event.target.value }))} /></label>
+        <label>Bloque (opcional)<input maxLength={40} value={address.block} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, block: event.target.value }))} /></label>
+        <label>Piso (opcional)<input maxLength={40} value={address.floor} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, floor: event.target.value }))} /></label>
+        <label>Letra (opcional)<input maxLength={40} value={address.letter} disabled={!allowed} onChange={event => setAddress(current => ({ ...current, letter: event.target.value }))} /></label>
+      </div>
+      {formError && <div className="pv-notice pv-notice--error" role="alert">{formError}</div>}
+      <div className="pv-actions"><button type="submit" className="pv-btn pv-btn--primary" disabled={!allowed}>Guardar dirección</button><button type="button" className="pv-btn pv-btn--secondary" disabled={!allowed} onClick={() => { setMode(null); setFormError(''); }}>Cancelar edición</button></div>
+    </form>}
     <p className="pv-note" style={{ whiteSpace: 'pre-wrap' }}><strong>Comentarios:</strong> {text(order.comments)}</p>
     <p className="pv-note"><strong>Creado:</strong> {date(order.created_at)} · <strong>Pago confirmado:</strong> {order.locallyUpdated && order.status === 'paid' && !order.paid_at ? 'Actualiza para ver la fecha' : date(order.paid_at)} · <strong>Referencia bancaria:</strong> {text(order.bank_reference)} · <strong>Entrega registrada:</strong> {order.locallyUpdated && order.delivered && !order.delivered_at ? 'Actualiza para ver la fecha' : date(order.delivered_at)}.</p>
     <h3 style={{ marginTop: 18 }}>Estado de los avisos</h3>
@@ -366,6 +440,7 @@ function OrderCard({ order, proofUrl, busy, locked, storageUnavailable, reviewab
     {order.has_proof ? busy ? <p className="pv-note">Justificante disponible cuando termine la operación en curso.</p> : <div className="pv-actions"><a className="pv-btn pv-btn--small pv-btn--secondary" href={`${proofUrl}&disposition=inline`} target="_blank" rel="noopener noreferrer" aria-label={`Ver justificante del pedido ${order.id} en una pestaña nueva`}><Eye size={15} /> Ver</a><a className="pv-btn pv-btn--small pv-btn--secondary" href={proofUrl} download rel="noopener noreferrer" aria-label={`Descargar justificante del pedido ${order.id}`}><Download size={15} /> Descargar</a></div> : <p className="pv-note">No consta justificante en este pedido.</p>}
     <p className="pv-note">El comprobante no acredita el ingreso; revisa el extracto.</p>
     {locked && <div className="pv-notice pv-notice--error" role="alert" style={{ marginTop: 15 }}>{storageUnavailable ? 'El almacenamiento local no está disponible; las operaciones están bloqueadas.' : 'Este pedido tiene un resultado incierto o pendiente de revisión. No repitas la solicitud. Actualiza la página, revisa el estado y el extracto y consulta con administración. El bloqueo es local a este navegador.'}</div>}
+    {addressLocked && <p className="pv-note">Comprueba también el domicilio actualizado antes de retirar el bloqueo.</p>}
     {locked && !storageUnavailable && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!reviewable || busy} onClick={() => onUnlock(order)}>He consultado y revisado; retirar bloqueo local</button>}
     <div className="pv-actions" style={{ marginTop: 15 }}>
       {['pending', 'needs_review'].includes(order.status) && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!allowed} onClick={() => { setMode(mode === 'confirm' ? null : 'confirm'); setFormError(''); }}>Confirmar pago tras revisión</button>}

@@ -1,5 +1,10 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: dirección y entrega en la tabla
+
+- [x] Mostrar la dirección indicada (urbanización, calle y número) en la tabla de reservas.
+- [x] Permitir marcar «Entregar entradas» desde la tabla y corregir una marca de entrega; ofrecer edición de la dirección en la ficha pública, manteniendo los controles de pago y auditoría.
+
 ## Solicitud: gestión de reservas en Eventos
 
 - [x] Abrir por evento un submenú con el número de reservas vigentes, las hechas por socios y no socios y el total de tickets, desglosando socios adultos, socios niños e invitados; distinguir las declaraciones públicas de las cuentas y los desgloses históricos desconocidos.

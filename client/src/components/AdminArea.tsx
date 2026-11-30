@@ -329,7 +329,7 @@ const attendeeOrders = (data: Entity): Entity[] => data.orders.map((order: Entit
   ...(data.deliveryTrackingAvailable === true
     ? { ...order, deliveryTrackingAvailable: true }
     : { ...order, ticketsDelivered: null, deliveredAt: null, deliveryTrackingAvailable: false }),
-  cardAttemptTrackingAvailable: data.cardAttemptTrackingAvailable !== false,
+  cardAttemptTrackingAvailable: data.cardAttemptTrackingAvailable === true,
 }));
 const orderLockKey = (eventId: unknown, orderId: unknown) => `vv-admin-manual-order-v1:${eventId}:${orderId}`;
 function orderLocked(eventId: unknown, orderId: unknown): boolean {
@@ -409,6 +409,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   const [rsvps, setRsvps] = useState(initialRsvps); const [orders, setOrders] = useState(initialOrders);
   const [selectedOrder, setSelectedOrder] = useState<{ source: 'public' | 'member'; id: string } | null>(null);
   const [overviewRevision, setOverviewRevision] = useState(0);
+  const [publicDetailRevision, setPublicDetailRevision] = useState(0);
   const detailRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => { sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, []);
@@ -420,6 +421,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   const [loading, setLoading] = useState(false); const [sending, setSending] = useState('');
   const [reviewable, setReviewable] = useState<Record<string, boolean>>({});
   const [deliveryUncertain, setDeliveryUncertain] = useState<Record<string, boolean>>({});
+  const [publicBusy, setPublicBusy] = useState(false);
   const inFlight = useRef(false); const alive = useRef(true); const proofGeneration = useRef(0);
   useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; proofGeneration.current++; }; }, []);
   useEffect(() => { const update = () => setLocksVersion(v => v + 1); window.addEventListener('storage', update); return () => window.removeEventListener('storage', update); }, []);
@@ -447,7 +449,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
     return data;
   };
   const refresh = async () => {
-    if (inFlight.current) return;
+    if (inFlight.current || publicBusy) return;
     inFlight.current = true; setLoading(true); setNotice(null);
     try {
       const data = await readAttendees();
@@ -458,32 +460,32 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
       else setNotice({ kind: 'error', text: 'No se pudo actualizar el pedido. Mantén el bloqueo y consulta su estado antes de actuar.' });
     } finally { inFlight.current = false; if (alive.current) setLoading(false); }
   };
-  const deliver = async (order: Entity) => {
+  const deliver = async (order: Entity, delivered = true) => {
     const id = String(order.id);
-    if (inFlight.current || loading || deliveryUncertain[id] || !positiveSafeId(event.id) || !positiveSafeId(id) || !positiveSafeId(userId) || order.status !== 'paid' || order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered)) return;
+    if (inFlight.current || publicBusy || loading || deliveryUncertain[id] || !positiveSafeId(event.id) || !positiveSafeId(id) || !positiveSafeId(userId) || (delivered && order.status !== 'paid') || order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || (delivered ? ![false, null].includes(order.ticketsDelivered) : order.ticketsDelivered !== true)) return;
     const stripe = value(order, 'orderMethod', 'order_method') === 'card' || !!value(order, 'stripe_session_id', 'stripeSessionId');
     const historicalWarning = order.ticketsDelivered === null ? ' No existe un registro anterior: comprueba si las entradas ya se entregaron fuera de la aplicación antes de proceder.' : '';
-    const stripeWarning = stripe ? ' ¿Has comprobado ahora en el Dashboard de Stripe que el pago corresponde a este pedido y su estado, incluidos reembolsos y disputas, permite entregar?' : '';
-    if (!window.confirm(`¿Marcar las entradas del pedido pagado #${id} como entregadas?${historicalWarning}${stripeWarning} Esta acción registra la entrega; no modifica el pago ni envía entradas.`)) return;
-    if (stripe && !window.confirm('¿Declaras haber consultado las incidencias Stripe sin asociar disponibles en tu revisión y haberlas contrastado con este pedido en el Dashboard y que, según tu comprobación, no impiden entregarlo? Pueden aparecer incidencias nuevas entre tu revisión y la entrega o después, incluso por webhooks retrasados. Esta declaración no identifica ni acredita la revisión de eventos concretos. Un evento sin asociar no se atribuye automáticamente a entradas. Si no puedes comprobarlo, cancela y solicita revisión.')) return;
+    const stripeWarning = delivered && stripe ? ' ¿Has comprobado ahora en el Dashboard de Stripe que el pago corresponde a este pedido y su estado, incluidos reembolsos y disputas, permite entregar?' : '';
+    if (!window.confirm(delivered ? `¿Marcar las entradas del pedido pagado #${id} como entregadas?${historicalWarning}${stripeWarning} Esta acción registra la entrega; no modifica el pago ni envía entradas.` : `¿Confirmas corregir el pedido familiar #${id} a NO entregado? Esto solo cambia el registro y no puede deshacer una entrega física. Comprueba antes lo sucedido.`)) return;
+    if (delivered && stripe && !window.confirm('¿Declaras haber consultado las incidencias Stripe sin asociar disponibles en tu revisión y haberlas contrastado con este pedido en el Dashboard y que, según tu comprobación, no impiden entregarlo? Pueden aparecer incidencias nuevas entre tu revisión y la entrega o después, incluso por webhooks retrasados. Esta declaración no identifica ni acredita la revisión de eventos concretos. Un evento sin asociar no se atribuye automáticamente a entradas. Si no puedes comprobarlo, cancela y solicita revisión.')) return;
     inFlight.current = true; setSending(id); setNotice(null); let sent = false;
     try {
       await assertAdminSession(userId);
       if (!alive.current) return;
       sent = true;
       const result = await api(`/api/admin/events/${encodeURIComponent(String(event.id))}/orders/${encodeURIComponent(id)}/delivery/v1`, {
-        ...adminRequestOptions(userId), method: 'POST', headers: { 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ delivered: true, ...(stripe ? { confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true } : {}) }),
+        ...adminRequestOptions(userId), method: 'POST', headers: { 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ delivered, ...(delivered && stripe ? { confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true } : {}) }),
       });
-      if (result.ok !== true) throw new Error('Respuesta incompleta');
+      if (result.ok !== true || String(result.orderId) !== id || result.delivered !== delivered || typeof result.replay !== 'boolean') throw new Error('Respuesta incompleta');
       const data = await readAttendees();
       if (!alive.current) return;
       const updatedOrders = attendeeOrders(data);
       setOrders(updatedOrders); setRsvps(data.rsvps);
       const updated = updatedOrders.find((item: Entity) => String(item.id) === id);
-      if (updated?.ticketsDelivered === true) setNotice({ kind: 'success', text: `Entrega del pedido #${id} registrada. La lista de asistentes y pedidos se ha actualizado.` });
+      if (updated?.deliveryTrackingAvailable === true && updated?.ticketsDelivered === delivered) setNotice({ kind: 'success', text: `Registro de entrega del pedido familiar #${id} actualizado a ${delivered ? 'entregado' : 'no entregado'}. La lista de asistentes y pedidos se ha actualizado.` });
       else {
         setDeliveryUncertain(previous => ({ ...previous, [id]: true }));
-        setNotice({ kind: 'error', text: `No se pudo confirmar la entrega del pedido #${id} en la lista actualizada. Revisa su estado antes de volver a actuar.` });
+        setNotice({ kind: 'error', text: `No se pudo confirmar el registro de entrega del pedido #${id} en la lista actualizada. Revisa su estado antes de volver a actuar.` });
       }
     } catch (error) {
       if (!alive.current) return;
@@ -491,14 +493,14 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
       if (sent) setDeliveryUncertain(previous => ({ ...previous, [id]: true }));
       setNotice({ kind: 'error', text: sent && error instanceof ApiError && error.status === 409
         ? `${error.message} Actualiza asistentes y revisa el pedido antes de volver a actuar.`
-        : sent ? `No se pudo confirmar el resultado para el pedido #${id}: la entrega podría haberse registrado. Actualiza asistentes y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la entrega.' });
+        : sent ? `No se pudo confirmar el resultado para el pedido #${id}: el registro podría haber cambiado. Actualiza asistentes y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la entrega.' });
     } finally { inFlight.current = false; if (alive.current) setSending(''); }
   };
   const updateDraft = (id: string, patch: Partial<OrderDraft>) => setDrafts(previous => ({ ...previous, [id]: { ...(previous[id] || emptyOrderDraft()), ...patch } }));
   const submit = async (e: FormEvent, order: Entity, mode: 'verify' | 'cancel', proofReviewRequired: boolean) => {
     e.preventDefault();
     const id = String(order.id), draft = drafts[id] || emptyOrderDraft();
-    if (inFlight.current || loading || orderLocked(event.id, id) || !positiveSafeId(event.id) || !positiveSafeId(id) || order.status !== 'pending' || value(order, 'orderMethod', 'order_method') !== 'manual' || order.cardAttemptTrackingAvailable !== true || proofs === null) return;
+    if (inFlight.current || publicBusy || loading || orderLocked(event.id, id) || !positiveSafeId(event.id) || !positiveSafeId(id) || order.status !== 'pending' || value(order, 'orderMethod', 'order_method') !== 'manual' || order.cardAttemptTrackingAvailable !== true || proofs === null) return;
     const amountCents = eurosToCents(draft.amount);
     const expected = Number(value(order, 'amountCents', 'amount_cents'));
     if (mode === 'verify' && (!Number.isSafeInteger(expected) || expected <= 0 || expected > 4294967295 || amountCents !== expected || !validBankReference(draft.reference) || !draft.reviewed)) { setNotice({ kind: 'error', text: 'Comprueba el extracto e indica referencia bancaria y el importe exacto del pedido.' }); return; }
@@ -534,18 +536,20 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   // Incluye la dependencia para que los cambios del almacenamiento reflejen el bloqueo al renderizar.
   void locksVersion;
   return <section ref={sectionRef} className="pv-card pv-section-gap" aria-labelledby="attendees-title">
-    <div className="pv-card-head"><div><div className="pv-overline">EVENTOS · RESERVAS</div><h2 id="attendees-title">{event.title}</h2></div><button type="button" className="pv-icon-button" onClick={onClose} aria-label="Cerrar reservas"><X size={19} /></button></div>
+    <div className="pv-card-head"><div><div className="pv-overline">EVENTOS · RESERVAS</div><h2 id="attendees-title">{event.title}</h2></div><button type="button" className="pv-icon-button" disabled={publicBusy || !!sending || loading} onClick={onClose} aria-label="Cerrar reservas"><X size={19} /></button></div>
     <Notice>Un justificante no confirma un pago. Comprueba el ingreso en el extracto bancario y concilia usando el ID del pedido.</Notice>
     {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
-    <div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={loading || !!sending} onClick={() => void refresh()}>{loading ? 'Actualizando…' : 'Actualizar asistentes y pedidos'}</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!sending} onClick={() => void loadProofs()}>Actualizar justificantes</button></div>
+    <div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={loading || !!sending || publicBusy} onClick={() => void refresh()}>{loading ? 'Actualizando…' : 'Actualizar asistentes y pedidos'}</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!sending || publicBusy} onClick={() => void loadProofs()}>Actualizar justificantes</button></div>
     {proofError && <Notice kind="error">{proofError}</Notice>}
     {proofs === null && !proofError && <p className="pv-note" role="status">Consultando justificantes…</p>}
     {positiveSafeId(event.id) && <EventReservationsOverview key={`${event.id}:${userId}:${overviewRevision}`} eventId={Number(event.id)} userId={userId} memberOrders={orders}
+      memberBusy={loading || !!sending} memberUncertain={deliveryUncertain} onPublicBusyChange={setPublicBusy} onPublicUpdated={() => setPublicDetailRevision(v => v + 1)}
+      onMemberDelivery={(id, delivered) => { const order = orders.find(item => String(item.id) === id); if (order) void deliver(order, delivered); }}
       onOpenPublic={id => setSelectedOrder({ source: 'public', id })} onOpenMember={id => setSelectedOrder({ source: 'member', id })} />}
     {selectedOrder && <div ref={detailRef} style={{ marginTop: 24, minWidth: 0 }}>
-      <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={() => { setSelectedOrder(null); setOverviewRevision(v => v + 1); }}>Cerrar detalle y actualizar resumen</button></div>
-      {selectedOrder.source === 'public' ? <PublicEventOrdersAdmin eventId={Number(event.id)} userId={userId} selectedOrderId={selectedOrder.id} onUpdated={() => setOverviewRevision(v => v + 1)} /> :
-      <div style={{ minWidth: 0 }}><h3>Detalle del pedido de socio #{selectedOrder.id}</h3>{orders.some(order => String(order.id) === selectedOrder.id) ? <div className="pv-stack">{orders.filter(order => String(order.id) === selectedOrder.id).map((order, index) => {
+      <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={publicBusy || !!sending || loading} onClick={() => { setSelectedOrder(null); setOverviewRevision(v => v + 1); }}>Cerrar detalle y actualizar resumen</button></div>
+      {selectedOrder.source === 'public' ? <fieldset disabled={publicBusy || !!sending || loading} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><PublicEventOrdersAdmin key={`${selectedOrder.id}:${publicDetailRevision}`} eventId={Number(event.id)} userId={userId} selectedOrderId={selectedOrder.id} onUpdated={() => setOverviewRevision(v => v + 1)} /></fieldset> :
+      <fieldset disabled={publicBusy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><div style={{ minWidth: 0 }}><h3>Detalle del pedido de socio #{selectedOrder.id}</h3>{orders.some(order => String(order.id) === selectedOrder.id) ? <div className="pv-stack">{orders.filter(order => String(order.id) === selectedOrder.id).map((order, index) => {
       const id = String(order.id), draft = drafts[id] || emptyOrderDraft(), method = value(order, 'orderMethod', 'order_method'), manual = method === 'manual';
       const paymentMethod = value(order, 'paymentMethod', 'payment_method'), paymentDestination = value(order, 'paymentDestination', 'payment_destination');
       const associated = (proofs || []).filter(proof => positiveSafeId(proof.ticket_order_id) && String(proof.ticket_order_id) === id && proof.charge_id == null);
@@ -564,7 +568,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
         {(method === 'card' || (!method && value(order, 'stripe_session_id', 'stripeSessionId'))) && order.status === 'paid' && <Notice kind="error">Antes de entregar, comprueba en el Dashboard de Stripe el pago de este pedido, sus reembolsos y disputas. Consulta también las incidencias Stripe sin asociar: no se asignan automáticamente a entradas. Pueden aparecer incidencias nuevas entre tu revisión y la entrega o después; la declaración no identifica ni acredita la revisión de eventos concretos. Si no puedes comprobarlo, no entregues y solicita revisión.</Notice>}
         <p className="pv-note">Entrega de entradas: <Badge tone={order.ticketsDelivered === true ? 'good' : 'neutral'}>{order.ticketsDelivered === true ? 'Entregadas' : order.ticketsDelivered === false ? 'Sin marcar como entregadas' : order.deliveryTrackingAvailable ? 'Sin registro histórico' : 'Estado no disponible'}</Badge>{order.ticketsDelivered === true && order.deliveredAt ? ` · Registrada: ${date(order.deliveredAt, true)}` : ''}</p>
         {order.ticketsDelivered === null && order.deliveryTrackingAvailable === true && <p className="pv-note">Comprueba si las entradas ya se entregaron antes de registrar la entrega; no hay constancia anterior en la aplicación.</p>}
-        {order.status === 'paid' ? <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered) || !positiveSafeId(event.id) || !positiveSafeId(id) || !!sending || loading || !!deliveryUncertain[id]} onClick={() => void deliver(order)} aria-label={`Marcar entradas entregadas del pedido ${id}`}>{sending === id ? 'Registrando…' : 'Marcar entradas entregadas'}</button> : <p className="pv-note">La entrega solo se puede marcar para pedidos pagados. El pago y la entrega son estados distintos.</p>}
+        {order.status === 'paid' ? <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={publicBusy || order.deliveryTrackingAvailable !== true || order.cardAttemptTrackingAvailable !== true || ![false, null].includes(order.ticketsDelivered) || !positiveSafeId(event.id) || !positiveSafeId(id) || !!sending || loading || !!deliveryUncertain[id]} onClick={() => void deliver(order)} aria-label={`Marcar entradas entregadas del pedido ${id}`}>{sending === id ? 'Registrando…' : 'Marcar entradas entregadas'}</button> : <p className="pv-note">La entrega solo se puede marcar para pedidos pagados. El pago y la entrega son estados distintos.</p>}
         <h3 style={{ marginTop: 15 }}>Justificantes del pedido #{id}</h3>
         {proofs === null ? <p className="pv-note">Lista de justificantes no disponible; no se puede concluir que no existan.</p> : associated.length ? <div className="pv-stack">{associated.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div> : <p className="pv-note">No hay justificantes vinculados visibles para este pedido. Los históricos sin vincular no se asignan automáticamente.</p>}
         {historical.length > 0 && <><h3 style={{ marginTop: 15 }}>Justificantes históricos sin vincular de esta familia</h3><p className="pv-note">Podrían corresponder a este pedido, pero no se asignan automáticamente.</p><div className="pv-stack">{historical.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div></>}
@@ -589,7 +593,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
           </form>}
         </>}
       </article>;
-    })}</div> : <p className="pv-note">No se encontró este pedido. Actualiza la lista.</p>}<p className="pv-note">Solo los pedidos con estado «Pagado» representan pagos confirmados.</p></div>}
+    })}</div> : <p className="pv-note">No se encontró este pedido. Actualiza la lista.</p>}<p className="pv-note">Solo los pedidos con estado «Pagado» representan pagos confirmados.</p></div></fieldset>}
     </div>}
     <details style={{ marginTop: 24 }}><summary>Confirmaciones de asistencia ({rsvps.length})</summary><p className="pv-note">Las confirmaciones de asistencia no son pedidos ni se suman al resumen de entradas.</p>{rsvps.length ? <div className="pv-list">{rsvps.map((r, index) => <div className="pv-list-row" key={r.id || index}><div><strong>{value(r, 'name', 'familyName', 'family_name', 'family_users', 'address', 'family_address') || `Familia #${value(r, 'familyId', 'family_id') || '—'}`}</strong><small>{value(r, 'email', 'phone') || ''}</small><EventBreakdown item={r} /></div><Badge tone={flag(r.attending) ? 'good' : 'neutral'}>{flag(r.attending) ? 'Asistirá' : 'No asistirá'}</Badge></div>)}</div> : <p className="pv-note">Todavía no hay confirmaciones de asistencia.</p>}</details>
     <details style={{ marginTop: 16 }}><summary>Estado de avisos de familias</summary><AdminEventNotices eventId={event.id} userId={userId} onAccessError={status => {
