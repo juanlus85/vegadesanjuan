@@ -3,6 +3,8 @@
 ## Objetivo y alcance
 Aplicación web responsive, en castellano y sin marcas de terceros, para la Asociación de Vecinos Vega de San Juan. Tres áreas: web pública; área privada por vivienda o unidad familiar; y administración. El código debe poder ejecutarse en Node.js en un VPS con Plesk y actualizarse mediante `git pull origin main`. Los datos pertenecerán a la asociación y serán exportables en CSV y mediante MySQL. Las credenciales se configurarán como variables de entorno de Plesk, no mediante archivos `.env`.
 
+En la reserva pública del Cartero Real, preseleccionar «Transferencia (Preferentemente)» solo si está permitida, sin sobrescribir una elección existente ni modificar solicitudes recuperadas; Bizum seguirá disponible cuando el evento lo permita.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

@@ -77,7 +77,12 @@ export default function PublicCarteroReal() {
     try {
       const data = await readJson(await fetch('/api/public/cartero/event', { credentials: 'same-origin', cache: 'no-store', signal }));
       if (!data.event || !Number.isSafeInteger(data.event.id) || typeof data.event.startsAt !== 'string') throw new Error('El evento no está disponible.');
-      if (!signal?.aborted) setEvent(data.event);
+      if (!signal?.aborted) {
+        setEvent(data.event);
+        if (data.event.transferAllowed) {
+          setFields(previous => previous.paymentMethod ? previous : { ...previous, paymentMethod: 'transfer' });
+        }
+      }
     } catch (e) { if (!signal?.aborted) { setEvent(null); setEventError(e instanceof Error ? e.message : 'No se pudo cargar el evento.'); } }
     finally { if (!signal?.aborted) setLoading(false); }
   }
@@ -238,7 +243,7 @@ export default function PublicCarteroReal() {
           <label>Letra (opcional)<input maxLength={40} value={fields.letter} onChange={e => set('letter',e.target.value)} /></label>
         </div>
         <label>Comentarios (opcional)<textarea rows={4} maxLength={4000} value={fields.comments} onChange={e => set('comments',e.target.value)} /></label>
-        <fieldset><legend>Método de pago</legend>{event.transferAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'transfer'} onChange={() => set('paymentMethod','transfer')} /> Transferencia</label>}{event.bizumAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'bizum'} onChange={() => set('paymentMethod','bizum')} /> Bizum del evento</label>}</fieldset>
+        <fieldset><legend>Método de pago</legend>{event.transferAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'transfer'} onChange={() => set('paymentMethod','transfer')} /> Transferencia (Preferentemente)</label>}{event.bizumAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'bizum'} onChange={() => set('paymentMethod','bizum')} /> Bizum del evento</label>}</fieldset>
         {fields.paymentMethod === 'transfer' && <p>Destino previsto: <strong>{event.transferDestination}</strong>.{event.transferDestination === associationIban && <> Titular: <strong>Asociación de Vecinos Vega de San Juan</strong>.</>} En el siguiente paso podrás adjuntar el comprobante de la transferencia.</p>}
         {fields.paymentMethod === 'bizum' && <p>Destino previsto: <strong>{event.bizumDestination}</strong>. En el siguiente paso podrás adjuntar el comprobante de Bizum.</p>}
         <p className="cartero-small">La Asociación de Vecinos Vega de San Juan utiliza estos datos para gestionar la reserva, comprobar el pago y contactar contigo sobre el evento. Puedes solicitar información sobre el tratamiento o ejercer tus derechos escribiendo a la asociación.</p>

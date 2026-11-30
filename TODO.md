@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: método de pago preferente en la reserva pública
+
+- [x] Mostrar «Transferencia (Preferentemente)» premarcada cuando el evento la permita; conservar una elección explícita de Bizum y las solicitudes en recuperación. Si la transferencia no está permitida, no seleccionarla.
+
 ## Solicitud: título al compartir la web
 
 - [x] Mostrar «Asociación de Vecinos Vega de San Juan» como título de la vista previa al compartir enlaces, incluido WhatsApp.
