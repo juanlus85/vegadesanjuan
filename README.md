@@ -1,6 +1,6 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.4**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.5**; la versión y la fecha de compilación se muestran en el panel.
 
 > **Estado y límites.** La v1.4.0 se desplegó en el VPS el 29/11/2026. La v1.5.0 añade imágenes y fichas de eventos; su presencia en el repositorio no demuestra despliegue ni funcionamiento en producción. El usuario pidió no realizar más pruebas ni cobros de prueba. El webhook live de eventos se conserva, pero su entrega real no se ha verificado. Las sesiones, enlaces y suscripciones anteriores no se han cancelado. Los Buy Buttons anuales son independientes y sus condiciones reales siguen sin verificar.
 
@@ -57,6 +57,10 @@ Las familias pueden gestionar sus miembros y fechas; administración puede consu
 En administración, al crear o editar un evento, se puede elegir un nombre opcional para su dirección pública, por ejemplo `carteroreal` en `https://vegadesanjuan.es/eventos/carteroreal`. Admite hasta 60 caracteres: minúsculas sin tildes, números y guiones entre palabras; no puede contener únicamente números ni coincidir con el nombre de otro evento. Si se deja vacío, se usa el número del evento. La agenda utiliza la dirección configurada, y los enlaces numéricos anteriores siguen funcionando. Si después se modifica o se elimina el nombre personalizado, su dirección anterior deja de funcionar; el enlace numérico no cambia. Solo se muestran eventos publicados.
 
 Los identificadores se guardan en la tabla MySQL `settings`, con las claves reservadas `event_slug:<nombre>` y `event_slug_event:<id>`; son exportables con la base de datos. Requiere una tabla `settings` transaccional InnoDB con clave primaria completa en `setting_key`, tal como la define el esquema del proyecto. No requiere una migración adicional. Los procesos de versiones anteriores no deben editar o eliminar estas claves manualmente.
+
+### Enlace de ubicación
+
+Al crear o editar un evento se puede añadir o retirar un enlace de Google Maps. La ficha de un evento publicado lo muestra debajo del lugar. Los enlaces se guardan en MySQL en la tabla `settings`, con la clave reservada `event_maps:<id>`, sin migración adicional.
 
 ### Imágenes y fichas de actividades
 

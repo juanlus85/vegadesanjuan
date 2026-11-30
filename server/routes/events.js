@@ -5,6 +5,7 @@ import { requireUser, requireAdmin } from '../lib/auth.js';
 import { HttpError, bool, integer, madridDateTime, parseEventDate, positiveId, requireStripeConfig, route, stripeConfig, text, transaction } from '../lib/stripe.js';
 import { eventOccupancy } from '../lib/event-card-store.js';
 import { assertEventSlugSchema, eventSlugColumns, eventSlugInput, eventSlugJoins, setEventSlug, slugTransaction, withEventSlug } from '../lib/event-slugs.js';
+import { eventMapsColumns, eventMapsInput, eventMapsJoin, setEventMaps, withEventMaps } from '../lib/event-maps.js';
 
 const router = Router();
 // El límite es el máximo representable por las columnas INT UNSIGNED, no un
@@ -588,14 +589,15 @@ router.post('/member/events/:id/checkout', requireStripeConfig, requireUser, rou
 
 router.get('/admin/events', requireAdmin, route(async (_req, res) => {
   const [events] = await db.execute(`SELECT e.*, p.event_id AS payment_config_id, p.transfer_allowed, p.bizum_allowed, p.bizum_destination, p.public_cartero,
-    DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, ${eventSlugColumns} FROM events e
-    LEFT JOIN event_payment_config p ON p.event_id = e.id ${eventSlugJoins} ORDER BY e.starts_at DESC, e.id DESC`);
-  res.json({ ok: true, events: events.map(event => withEventSlug(eventWithPayment(event))) });
+    DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, ${eventSlugColumns}, ${eventMapsColumns} FROM events e
+    LEFT JOIN event_payment_config p ON p.event_id = e.id ${eventSlugJoins} ${eventMapsJoin} ORDER BY e.starts_at DESC, e.id DESC`);
+  res.json({ ok: true, events: events.map(event => withEventMaps(withEventSlug(eventWithPayment(event)))) });
 }));
 
 router.post('/admin/events', requireAdmin, route(async (req, res) => {
   const fields = eventFields(req.body, true), config = paymentFields(req.body, true);
   const slug = Object.hasOwn(req.body, 'slug') ? eventSlugInput(req.body.slug) : null;
+  const mapsUrl = Object.hasOwn(req.body, 'mapsUrl') ? eventMapsInput(req.body.mapsUrl) : null;
   validatePaymentConfig(config, fields.tickets_enabled);
   const keys = Object.keys(fields);
   let id;
@@ -611,6 +613,8 @@ router.post('/admin/events', requireAdmin, route(async (req, res) => {
       await conn.execute(`INSERT INTO event_payment_config (event_id, transfer_allowed, bizum_allowed, bizum_destination, public_cartero)
         VALUES (?, ?, ?, ?, ?)`, [eventId, config.transfer_allowed, config.bizum_allowed, config.bizum_destination, config.public_cartero]);
       await setEventSlug(conn, eventId, slug, { creating: true });
+      // También sin mapsUrl se comprueba que el ID nuevo no herede un enlace huérfano.
+      await setEventMaps(conn, eventId, mapsUrl, { creating: true });
       return eventId;
     });
   } catch (error) {
@@ -628,14 +632,22 @@ router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
   if (hasPreviousSlug && !hasSlug) throw new HttpError(400, 'Para indicar la dirección anterior también debes enviar la nueva dirección.');
   const slug = hasSlug ? eventSlugInput(req.body.slug) : null;
   const previousSlug = hasPreviousSlug ? eventSlugInput(req.body.previousSlug) : null;
+  const hasMaps = Object.hasOwn(req.body, 'mapsUrl');
+  const hasPreviousMaps = Object.hasOwn(req.body, 'previousMapsUrl');
+  const mapsUrl = hasMaps ? eventMapsInput(req.body.mapsUrl) : null;
+  const previousMapsUrl = hasPreviousMaps ? eventMapsInput(req.body.previousMapsUrl) : null;
   const keys = Object.keys(fields), paymentKeys = Object.keys(changes);
-  if (!keys.length && !paymentKeys.length && !hasSlug) throw new HttpError(400, 'No hay campos del evento para actualizar.');
-  const transact = hasSlug ? slugTransaction : transaction;
+  if (!keys.length && !paymentKeys.length && !hasSlug && !hasMaps) throw new HttpError(400, 'No hay campos del evento para actualizar.');
+  const useSettings = hasSlug || hasMaps || hasPreviousMaps;
+  const transact = useSettings ? slugTransaction : transaction;
   try { await transact(db, async (conn, slugOptions = {}) => {
     await assertPaymentConfigSchema(conn);
-    if (hasSlug) await assertEventSlugSchema(conn);
+    if (useSettings) await assertEventSlugSchema(conn);
     const event = await lockEvent(conn, id, false);
     if (hasSlug) await setEventSlug(conn, id, slug, { ...slugOptions, ...(hasPreviousSlug ? { previousSlug } : {}) });
+    if (hasMaps || hasPreviousMaps) await setEventMaps(conn, id, mapsUrl, {
+      checkOnly: !hasMaps, ...(hasPreviousMaps ? { previousMapsUrl } : {}),
+    });
     const config = { ...await lockedPaymentConfig(conn, id), ...changes };
     validatePaymentConfig(config, fields.tickets_enabled ?? event.tickets_enabled);
     if (fields.starts_at != null) {
@@ -651,7 +663,7 @@ router.put('/admin/events/:id', requireAdmin, route(async (req, res) => {
     }
     if (keys.length) await conn.execute(`UPDATE events SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(fields), id]);
     if (paymentKeys.length) await conn.execute(`UPDATE event_payment_config SET ${paymentKeys.map(k => `${k} = ?`).join(', ')} WHERE event_id = ?`, [...Object.values(changes), id]);
-  }, ...(hasSlug ? [{ optimizeNoop: true }] : [])); } catch (error) {
+  }, ...(useSettings ? [{ optimizeNoop: hasSlug }] : [])); } catch (error) {
     if (error?.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'Ya hay un evento público habilitado.');
     throw error;
   }

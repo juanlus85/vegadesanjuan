@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: enlace de Google Maps en eventos
+
+- [x] Permitir introducir o borrar un enlace opcional de Google Maps al crear o editar cada evento y mostrarlo debajo del lugar en la ficha pública, sin exponer eventos no publicados.
+
 ## Solicitud: formulario de reserva del evento
 
 - [x] Si quien reserva no es socio, solicitar solo adultos y niños; mantener la opción de invitados para socios. No mostrar el aviso sobre el máximo de entradas y las reservas por IP, manteniendo los límites internos.

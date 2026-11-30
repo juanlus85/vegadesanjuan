@@ -79,3 +79,7 @@ Se retirarán de los textos visibles las menciones a que 2026 está exento, sin 
 ## Reserva pública: presentación
 
 Al declarar que no se es socio, el formulario ofrece únicamente adultos y niños, a 4 € por persona; los invitados son una categoría para socios y su cantidad se descarta al cambiar a no socio. El total aparece destacado como «Importe provisional». Los límites de seguridad y la validación del servidor permanecen activos y se conserva la recuperación de solicitudes existentes.
+
+## Ubicación en Google Maps
+
+Cada evento puede guardar un enlace opcional y seguro a Google Maps, editado desde administración y visible bajo el lugar en la ficha pública. El enlace se conserva en MySQL junto al evento usando una clave reservada de settings y sin nuevas migraciones; la edición es transaccional y el enlace se abre en otra pestaña.

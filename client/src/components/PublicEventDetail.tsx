@@ -5,7 +5,7 @@ import { ArrowRight, ArrowUpRight, CalendarDays, MapPin } from 'lucide-react';
 type PublicEvent = {
   id: number; title: string; description: string | null; location: string | null; startsAt: string;
   future: boolean; publicBooking: boolean; ticketsEnabled: boolean; priceConfirmed: boolean;
-  memberPriceCents: number; guestPriceCents: number;
+  memberPriceCents: number; guestPriceCents: number; mapsUrl: string | null;
 };
 export function isEventSlug(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 60) return false;
@@ -26,6 +26,19 @@ export function eventDate(value?: string) {
   return new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))));
 }
 const money = (cents: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(Number(cents) / 100);
+function safeMapsUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    const host = url.hostname.toLowerCase();
+    const mapsPath = /^\/maps(?:\/|$)/.test(url.pathname);
+    if (['maps.app.goo.gl', 'maps.google.com', 'maps.google.es'].includes(host) ||
+      (host === 'goo.gl' && mapsPath) ||
+      (['google.com', 'www.google.com', 'google.es', 'www.google.es'].includes(host) && mapsPath)) return url.href;
+  } catch { /* El enlace no tiene un formato válido. */ }
+  return null;
+}
 export default function PublicEventDetail() {
   const { id } = useParams();
   const [event, setEvent] = useState<PublicEvent | null>(null);
@@ -48,6 +61,7 @@ export default function PublicEventDetail() {
   }, [id]);
   useEffect(() => { if (event) document.title = `${event.title} | Vega de San Juan`; }, [event]);
   const time = event?.startsAt?.match(/[ T](\d{2}):(\d{2})/);
+  const mapsUrl = safeMapsUrl(event?.mapsUrl);
   return <section className="event-detail section-pad"><div className="wrap">
     <Link className="underlined-link event-back" to="/#actividades">← Volver a actividades</Link>
     {status === 'loading' && <p>Cargando actividad…</p>}
@@ -56,7 +70,8 @@ export default function PublicEventDetail() {
     {event && status === 'loaded' && <div className="event-detail-grid">
       <div><p className="eyebrow">AGENDA VECINAL</p><h1>{event.title}</h1>
         <div className="event-detail-meta"><p><CalendarDays size={19} /> <span>{eventDate(event.startsAt)}{time && (time[1] !== '00' || time[2] !== '00') ? ` · ${time[1]}:${time[2]} h` : ' · Hora pendiente de confirmar'}</span></p>
-          <p><MapPin size={19} /> <span>{event.location || 'Lugar pendiente de confirmar'}</span></p></div>
+          <p><MapPin size={19} /> <span>{event.location || 'Lugar pendiente de confirmar'}</span></p>
+          {mapsUrl && <a className="event-map-link" href={mapsUrl} target="_blank" rel="noopener noreferrer">Ver en Google Maps <ArrowUpRight size={16} /></a>}</div>
         {event.description && <div className="event-detail-description"><h2>Sobre la actividad</h2><p>{event.description}</p></div>}
         {event.ticketsEnabled && event.priceConfirmed && <p className="event-detail-prices">Precio familiar: {money(event.memberPriceCents)} · Invitados: {money(event.guestPriceCents)}{event.publicBooking ? ` · No socios: ${money(event.guestPriceCents)} por persona` : ''}</p>}
         {event.publicBooking ? <Link className="button button-green" to="/cartero-real">Ir a la inscripción <ArrowRight size={18} /></Link>

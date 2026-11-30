@@ -307,6 +307,7 @@ h2 em { color: #008f7b; }
 .event-detail-meta { color: #426b64; margin-bottom: 30px; }
 .event-detail-meta p { display: flex; align-items: center; gap: 12px; line-height: 1.5; }
 .event-detail-meta svg { color: #008b78; flex-shrink: 0; }
+.event-map-link { display: inline-flex; align-items: center; gap: 5px; margin-left: 31px; color: #087c6d; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .event-detail-description { margin: 36px 0; }
 .event-detail-description h2 { font-size: 28px; }
 .event-detail-description p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; color: #526e68; }

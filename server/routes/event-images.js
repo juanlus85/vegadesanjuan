@@ -8,6 +8,7 @@ import db from '../lib/db.js';
 import { requireAdmin } from '../lib/auth.js';
 import { madridDateTime } from '../lib/stripe.js';
 import { eventSlugColumns, eventSlugFromRow, eventSlugJoins, isEventSlug } from '../lib/event-slugs.js';
+import { eventMapsColumns, eventMapsFromRow, eventMapsJoin } from '../lib/event-maps.js';
 
 const router = Router();
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -89,8 +90,8 @@ router.get('/public/events/:id', wrap(async (req, res) => {
   const slugKey = isNumeric ? null : `event_slug:${selector}`;
   const [rows] = await db.execute(`SELECT e.id,e.title,e.description,e.location,DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at,
     e.tickets_enabled,e.price_confirmed,e.member_price_cents,e.guest_price_cents,
-    p.public_cartero,p.transfer_allowed,p.bizum_allowed,p.bizum_destination${isNumeric ? '' : `, ${eventSlugColumns}`}
-    FROM events e LEFT JOIN event_payment_config p ON p.event_id=e.id ${isNumeric ? '' : eventSlugJoins}
+    p.public_cartero,p.transfer_allowed,p.bizum_allowed,p.bizum_destination, ${eventMapsColumns}${isNumeric ? '' : `, ${eventSlugColumns}`}
+    FROM events e LEFT JOIN event_payment_config p ON p.event_id=e.id ${isNumeric ? '' : eventSlugJoins} ${eventMapsJoin}
     WHERE ${isNumeric ? 'e.id=?' : 'event_slug_by_slug.setting_key = ? AND BINARY event_slug_by_slug.setting_key = BINARY ? AND BINARY event_slug_by_event.setting_value = BINARY ?'}
     AND e.published=1`, isNumeric ? [id] : [slugKey, slugKey, selector]);
   if (rows.length !== 1 || (!isNumeric && eventSlugFromRow(rows[0]) !== selector)) throw fail(404, 'Evento no encontrado.');
@@ -103,7 +104,7 @@ router.get('/public/events/:id', wrap(async (req, res) => {
     (Number(e.bizum_allowed) !== 1 || (typeof e.bizum_destination === 'string' && !!e.bizum_destination.trim() && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(e.bizum_destination)));
   res.json({ ok: true, event: { id: Number(e.id), title: e.title, description: e.description, location: e.location, startsAt: e.starts_at,
     future, publicBooking, ticketsEnabled: Number(e.tickets_enabled) === 1, priceConfirmed: Number(e.price_confirmed) === 1,
-    memberPriceCents: e.member_price_cents, guestPriceCents: e.guest_price_cents } });
+    memberPriceCents: e.member_price_cents, guestPriceCents: e.guest_price_cents, mapsUrl: eventMapsFromRow(e) } });
 }));
 let activeUploads = 0;
 router.put('/admin/events/:id/image', requireAdmin, adminIdentity, (req, res, next) => {
