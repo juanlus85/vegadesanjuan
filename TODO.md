@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: simplificar el resumen de la reserva
+
+- [x] Retirar el texto sobre volver a consultar el estado y el botón «Actualizar estado» del resumen; mantener la consulta de estado al cargar la página y los avisos ante errores o reservas no pagables.
+
 ## Solicitud: identificar las entradas de socios
 
 - [x] Al declarar que es socio, mostrar «Adultos Socios» y «Niños Socios»; para no socios mantener «Adultos» y «Niños», sin cambiar los cálculos.

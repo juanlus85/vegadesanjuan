@@ -11,6 +11,8 @@ En la ficha pública del evento, llamar «Precio Asociado» al precio de socio, 
 
 En el formulario público, si se declara ser socio, identificar los campos como «Adultos Socios» y «Niños Socios»; para no socios conservar «Adultos» y «Niños».
 
+En el resumen de la reserva, retirar el texto y el botón «Actualizar estado» indicados por el usuario; conservar la consulta al cargar la página y los avisos para estados no verificables o no pagables.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública
