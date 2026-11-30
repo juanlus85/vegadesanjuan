@@ -895,6 +895,7 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
   let orders;
   try {
     [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
+      CASE WHEN t.status IN ('paid','needs_review') OR (t.status='pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())) THEN 1 ELSE 0 END AS occupies,
       m.adult_qty AS adultQty, m.child_qty AS childQty, m.member_price_cents AS memberPriceCents,
       m.guest_price_cents AS guestPriceCents, CASE WHEN m.order_id IS NULL THEN NULL ELSE 'manual' END AS orderMethod,
       p.method AS paymentMethod, p.destination AS paymentDestination,
@@ -905,6 +906,7 @@ router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(as
   } catch (error) {
     if (!(error?.code === 'ER_NO_SUCH_TABLE' && /^Table '[^']+\.event_manual_orders' doesn't exist$/i.test(error.sqlMessage || ''))) throw error;
     [orders] = await db.execute(`SELECT t.*, f.address, f.phone,
+      CASE WHEN t.status IN ('paid','needs_review') OR (t.status='pending' AND (t.expires_at IS NULL OR t.expires_at > UTC_TIMESTAMP())) THEN 1 ELSE 0 END AS occupies,
       (SELECT GROUP_CONCAT(u.name SEPARATOR ', ') FROM users u WHERE u.family_id = f.id) AS family_users
       FROM ticket_orders t JOIN families f ON f.id = t.family_id WHERE t.event_id = ? ORDER BY t.created_at DESC`, [id]);
   }

@@ -1,6 +1,8 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.16**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.17**; la versión y la fecha de compilación se muestran en el panel.
+
+En Administración → Eventos, «Reservas y asistentes» muestra el resumen de pedidos vigentes, una tabla consolidada filtrable y exportable y el acceso a sus detalles, justificantes, comprobación individual de pagos y entrega de entradas. Los pedidos públicos indican condición de socio declarada; los históricos sin desglose se muestran como desconocidos. Las confirmaciones de asistencia no son reservas.
 
 La reserva pública del Cartero Real premarca «Transferencia (Preferentemente)» cuando el evento la admite; Bizum sigue disponible si está habilitado.
 

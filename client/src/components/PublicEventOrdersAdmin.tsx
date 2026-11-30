@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { Download, Eye } from 'lucide-react';
 import './Private.css';
 
-export type PublicEventOrdersAdminProps = { eventId: number; userId: number };
+export type PublicEventOrdersAdminProps = { eventId: number; userId: number; selectedOrderId?: string; onUpdated?: () => void };
 
 type Order = {
   id: string; event_id: string; status: string; declared_member: boolean;
@@ -128,14 +128,15 @@ function parsePage(data: unknown, eventId: number, before: string | null): Page 
 }
 
 /** Integrar dentro de administración con el evento y el usuario de sesión actuales. */
-export default function PublicEventOrdersAdmin({ eventId, userId }: PublicEventOrdersAdminProps) {
-  if (!positiveId(eventId) || !positiveId(userId)) return <section className="pv-card" role="alert">Evento o identidad de administración no válidos.</section>;
+export default function PublicEventOrdersAdmin({ eventId, userId, selectedOrderId, onUpdated }: PublicEventOrdersAdminProps) {
+  if (!positiveId(eventId) || !positiveId(userId) || (selectedOrderId !== undefined && !positiveId(selectedOrderId))) return <section className="pv-card" role="alert">Evento, reserva o identidad de administración no válidos.</section>;
   // Una identidad o evento distintos no deben reutilizar datos ni formularios anteriores.
-  return <OrdersView key={`${eventId}:${userId}`} eventId={eventId} userId={userId} />;
+  return <OrdersView key={`${eventId}:${userId}:${selectedOrderId || 'all'}`} eventId={eventId} userId={userId} selectedOrderId={selectedOrderId} onUpdated={onUpdated} />;
 }
 
-function OrdersView({ eventId, userId }: PublicEventOrdersAdminProps) {
-  const [cursor, setCursor] = useState<string | null>(null);
+function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEventOrdersAdminProps) {
+  // El cursor existente devuelve primero el pedido seleccionado sin recorrer todas las páginas.
+  const [cursor, setCursor] = useState<string | null>(() => selectedOrderId && Number(selectedOrderId) < Number.MAX_SAFE_INTEGER ? String(Number(selectedOrderId) + 1) : null);
   const [previous, setPrevious] = useState<(string | null)[]>([]);
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<Page | null>(null);
@@ -270,6 +271,7 @@ function OrdersView({ eventId, userId }: PublicEventOrdersAdminProps) {
         { ...item, delivered: true, delivered_at: null, locallyUpdated: true } : { ...item, status: 'cancelled', locallyUpdated: true }) }));
       removeLock(eventId, order.id); setLocksVersion(value => value + 1);
       setMessage({ kind: 'success', text: action === 'confirm' ? `Pago manual del pedido #${order.id} confirmado. Una referencia distinta no garantiza que sea otro ingreso: comprueba el movimiento.` : action === 'deliver' ? `Entrega del pedido #${order.id} registrada; esta acción no envía entradas.` : `Pedido #${order.id} cancelado. Un pago tardío requiere revisión y posible reembolso; la plaza ya no está garantizada.` });
+      onUpdated?.();
     } catch (error) {
       if (!isOwner(startedAt)) return;
       if (sent) {
@@ -298,14 +300,14 @@ function OrdersView({ eventId, userId }: PublicEventOrdersAdminProps) {
     {loading && foreground && <p className="pv-note" role="status">Cargando reservas…</p>}
     {!accessBlocked && <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={refresh} disabled={loading || !!busy || !foreground}>Actualizar esta página</button></div>}
     {visible && <>
-      {visible.orders.length === 0 ? <p className="pv-note">No hay reservas públicas en esta página.</p> : <div className="pv-stack" style={{ marginTop: 18 }}>
-        {visible.orders.map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} onMutate={mutate} onUnlock={unlock} />)}
+      {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).length === 0 ? <p className="pv-note">{selectedOrderId ? 'No se encontró esta reserva. Actualiza el resumen antes de continuar.' : 'No hay reservas públicas en esta página.'}</p> : <div className="pv-stack" style={{ marginTop: 18 }}>
+        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} onMutate={mutate} onUnlock={unlock} />)}
       </div>}
-      <div className="pv-actions" style={{ marginTop: 18 }}>
+      {!selectedOrderId && <><div className="pv-actions" style={{ marginTop: 18 }}>
         <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!previous.length || !!busy} onClick={() => { setPage(null); setCursor(previous[previous.length - 1]); setPrevious(current => current.slice(0, -1)); }}>Página anterior</button>
         <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!visible.nextBefore || !!busy} onClick={() => { if (!visible.nextBefore) return; setPage(null); setPrevious(current => [...current, cursor]); setCursor(visible.nextBefore); }}>Pedidos anteriores</button>
       </div>
-      <p className="pv-note">Orden por identificador descendente, hasta 100 por página. Vuelve a la primera página y actualiza para consultar pedidos nuevos.</p>
+      <p className="pv-note">Orden por identificador descendente, hasta 100 por página. Vuelve a la primera página y actualiza para consultar pedidos nuevos.</p></>}
     </>}
   </section>;
 }

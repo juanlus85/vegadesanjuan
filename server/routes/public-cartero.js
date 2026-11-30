@@ -403,6 +403,22 @@ router.get('/admin/events/:eventId/public-orders', requireAdmin, wrap(async (req
   const more = orders.length > 100, page = orders.slice(0,100);
   res.json({ok:true,orders:page,nextBefore:more ? String(page[page.length-1].id) : null});
 }));
+router.get('/admin/events/:eventId/public-orders/overview', requireAdmin, wrap(async (req,res) => {
+  const eventId = positiveId(req.params.eventId), admin = adminIdentity(req);
+  await limits(req,'admin',null,0);
+  const orders = await transaction(db, async conn => {
+    await schemaGate(conn); const [e] = await conn.execute('SELECT id FROM events WHERE id=? FOR UPDATE',[eventId]); if (e.length !== 1) throw missing();
+    await lockedAdmin(conn,req,admin);
+    // schemaGate comprueba que order_id es único: este JOIN no multiplica pedidos.
+    const [rows] = await conn.execute(`SELECT o.id,o.event_id,o.status,o.declared_member,o.adult_qty,o.child_qty,o.guest_qty,o.amount_cents,
+      o.full_name,o.email,o.phone,o.payment_method,o.delivered,o.created_at,(p.order_id IS NOT NULL) AS has_proof
+      FROM public_event_orders o LEFT JOIN public_event_proofs p ON p.order_id=o.id
+      WHERE o.event_id=? ORDER BY o.id DESC LIMIT 50001`,[eventId]);
+    if (rows.length > 50000) throw new HttpError(503, 'Demasiados pedidos para mostrar el resumen completo.');
+    return rows;
+  });
+  res.json({ok:true,orders});
+}));
 router.get('/admin/events/:eventId/public-orders/:orderId/proof', requireAdmin, wrap(async (req,res) => {
   const eventId = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId);
   assertPublicFilesystem();

@@ -1,5 +1,11 @@
 # Vega de San Juan — plan de implementación
 
+## Gestión de reservas por evento
+
+En Eventos, el administrador abrirá un submenú de reservas para cada evento. Un resumen y una tabla consolidarán los pedidos públicos y los realizados por familias con cuenta, sin sumar las confirmaciones de asistencia. Se distinguirá la condición de socio declarada públicamente de la cuenta de socio. El resumen contará reservas vigentes y sus entradas, sin cancelaciones ni pedidos caducados o reembolsados; los desgloses históricos desconocidos se mostrarán como tales. Se indicará que los pedidos no son personas únicas. La tabla ofrecerá filtros, exportación segura de los resultados filtrados y acceso al detalle y a sus justificantes. La conciliación de cada pago y la entrega reutilizarán los controles, permisos, bloqueos y auditoría existentes, sin registrar cobros reales durante el desarrollo. La interfaz se adaptará al móvil.
+
+La lectura pública se limita a los campos necesarios para la tabla y mantiene las protecciones administrativas y de sesión; si no puede recuperarse el conjunto completo no se muestran totales parciales como globales. La exportación neutraliza fórmulas y no incluye referencias bancarias ni archivos. La ficha detallada seguirá utilizando las rutas privadas existentes.
+
 ## Objetivo y alcance
 Aplicación web responsive, en castellano y sin marcas de terceros, para la Asociación de Vecinos Vega de San Juan. Tres áreas: web pública; área privada por vivienda o unidad familiar; y administración. El código debe poder ejecutarse en Node.js en un VPS con Plesk y actualizarse mediante `git pull origin main`. Los datos pertenecerán a la asociación y serán exportables en CSV y mediante MySQL. Las credenciales se configurarán como variables de entorno de Plesk, no mediante archivos `.env`.
 

@@ -1,5 +1,11 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: gestión de reservas en Eventos
+
+- [x] Abrir por evento un submenú con el número de reservas vigentes, las hechas por socios y no socios y el total de tickets, desglosando socios adultos, socios niños e invitados; distinguir las declaraciones públicas de las cuentas y los desgloses históricos desconocidos.
+- [x] Mostrar todas las reservas en una tabla responsive con datos principales, filtros y exportación de los resultados filtrados; al pulsar una reserva permitir consultar todos sus detalles y justificantes privados.
+- [x] Permitir registrar individualmente el pago comprobado y marcar tickets entregados desde las fichas de esta pantalla, conservando las comprobaciones bancarias, permisos y controles existentes.
+
 ## Solicitud: visualizar justificantes PDF
 
 - [ ] Ajustar la vista previa PDF de las reservas públicas para evitar la incompatibilidad de Chrome con CSP sandbox, manteniendo la autorización administrativa y las demás protecciones. Verificar la visualización tras desplegar; la descarga ya funciona según el usuario.

@@ -1,0 +1,50 @@
+.pv-reservations { min-width: 0; }
+.pv-reservations__head { flex-wrap: wrap; }
+.pv-reservations__metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.pv-reservations__metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid #e3ebe7;
+  border-radius: 9px;
+  background: #f8fbf9;
+}
+.pv-reservations__metrics span,
+.pv-reservations__metrics small { color: #526b60; font-size: 12px; line-height: 1.4; }
+.pv-reservations__metrics strong { color: #253e49; font-size: 25px; line-height: 1.2; overflow-wrap: anywhere; }
+.pv-reservations__breakdown { margin: 0 0 22px; color: #405a50; font-size: 13px; line-height: 1.6; }
+.pv-reservations__breakdown h3 { color: #253e49; }
+.pv-reservations__breakdown ul { margin: 0; padding-left: 20px; }
+.pv-reservations__warning { padding: 11px 13px; border: 1px solid #ead5ad; border-radius: 8px; color: #76541c; background: #fff8e9; }
+.pv-reservations__filters {
+  display: grid;
+  grid-template-columns: minmax(180px, 2fr) repeat(3, minmax(155px, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+.pv-reservations__list-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.pv-reservations__list-head .pv-note { margin: 0; }
+.pv-reservations__scroll { max-width: 100%; overflow-x: auto; border: 1px solid #e3ebe7; border-radius: 9px; -webkit-overflow-scrolling: touch; }
+.pv-reservations__scroll:focus-visible { outline: 3px solid #78aa8e; outline-offset: 2px; }
+.pv-reservations__table { width: 100%; min-width: 1450px; border-collapse: collapse; color: #405a50; font-size: 12px; line-height: 1.45; }
+.pv-reservations__table caption { padding: 10px 12px; color: #526b60; text-align: left; font-weight: 700; }
+.pv-reservations__table th, .pv-reservations__table td { padding: 11px 12px; border-top: 1px solid #e7eee9; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.pv-reservations__table th { color: #405d50; background: #f4f8f5; font-weight: 750; }
+.pv-reservations__table td small { display: block; margin-top: 4px; color: #76541c; }
+.pv-reservations__detail { min-height: 42px; white-space: nowrap; }
+@media (max-width: 850px) {
+  .pv-reservations__filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .pv-reservations__head .pv-btn, .pv-reservations__list-head .pv-btn { width: 100%; }
+  .pv-reservations__filters { grid-template-columns: 1fr; }
+  .pv-reservations__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pv-reservations__metrics > div { padding: 12px; }
+}
