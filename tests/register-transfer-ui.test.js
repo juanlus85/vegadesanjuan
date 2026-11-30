@@ -43,7 +43,7 @@ function assertPaymentNotice(html) {
 test('la modalidad manual muestra los datos de transferencia y no exige pagar para el alta', async () => {
   const { paymentOptions: html } = await renderRegistration();
   assert.match(html, /<dt>IBAN<\/dt><dd>ES22 0081 0265 9800 0147 6850<\/dd>/);
-  assert.match(html, /<dt>Titular<\/dt><dd>Asociación de Vecinos Vega de San Juan<\/dd>/);
+  assert.match(html, /<dt>Titular<\/dt><dd>ASOC DE VECINOS VEGA DE SAN JUAN<\/dd>/);
   assert.match(html, /<dt>Concepto<\/dt><dd>Nombre o domicilio y, si ayuda, el año de la cuota\.<\/dd>/);
   assert.match(html, /20,00 € por familia\/vivienda y año, a partir del 1 de enero de 2027/);
   assert.match(html, /El alta no exige pagar ahora/);

@@ -19,6 +19,8 @@ Retirar del formulario el mensaje sobre la clave de recuperación de la pestaña
 
 Mostrar el nombre de la reserva como concepto tanto para transferencia como para Bizum, antes y después de registrar la solicitud; si el nombre todavía no está disponible, indicar «Nombre de la reserva».
 
+Para el IBAN de la asociación, mostrar como titular bancario «ASOC DE VECINOS VEGA DE SAN JUAN» en formularios, paneles y avisos; no aplicarlo a Bizum ni a cuentas históricas desconocidas.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

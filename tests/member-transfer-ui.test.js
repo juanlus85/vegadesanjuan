@@ -80,7 +80,7 @@ test('cuotas muestra los datos públicos exactos en una lista semántica y sin c
   assert.match(section, /<dl class="pv-list"/);
   for (const [label, detail] of [
     ['IBAN', 'ES22 0081 0265 9800 0147 6850'],
-    ['Titular', 'Asociación de Vecinos Vega de San Juan'],
+    ['Titular', 'ASOC DE VECINOS VEGA DE SAN JUAN'],
     ['Concepto', 'Nombre del titular o dirección de la vivienda'],
     ['Importe', '20 € por familia y año desde el 1 de enero de 2027'],
   ]) {

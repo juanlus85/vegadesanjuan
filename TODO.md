@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: nombre del titular de la transferencia
+
+- [x] Mostrar «ASOC DE VECINOS VEGA DE SAN JUAN» como titular del IBAN de la asociación en formularios, paneles y avisos; no asignarlo a Bizum ni a cuentas históricas desconocidas.
+
 ## Solicitud: concepto para el pago de la reserva
 
 - [x] Mostrar como concepto el nombre de la reserva para transferencia y Bizum, tanto en el formulario como en las instrucciones posteriores; si aún no se ha indicado el nombre, mostrar «Nombre de la reserva».
@@ -56,7 +60,7 @@
 
 ## Solicitud: titular de la cuenta
 
-- [x] Cuando se muestre el IBAN de la asociación, indicar también «Titular: Asociación de Vecinos Vega de San Juan», sin atribuirle destinos de Bizum o cuentas históricas desconocidas.
+- [x] Cuando se muestre el IBAN de la asociación, indicar también «Titular: ASOC DE VECINOS VEGA DE SAN JUAN», sin atribuirle destinos de Bizum o cuentas históricas desconocidas.
 
 ## Solicitud: agradecimiento al terminar la reserva
 

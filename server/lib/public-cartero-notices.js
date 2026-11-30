@@ -38,7 +38,7 @@ export async function enqueuePublicCarteroNotices(conn, eventId, orderId, kind) 
     `Adultos: ${o.adult_qty}`, `Niños: ${o.child_qty}`, `Invitados: ${o.guest_qty}`,
     `Importe: ${(Number(o.amount_cents) / 100).toFixed(2)} EUR`, `Método: ${o.payment_method === 'transfer' ? 'transferencia' : 'Bizum'}`,
     `Destino del pedido: ${line(o.payment_method === 'transfer' ? 'ES22 0081 0265 9800 0147 6850' : o.bizum_destination)}`,
-    ...(o.payment_method === 'transfer' ? ['Titular: Asociación de Vecinos Vega de San Juan'] : []),
+    ...(o.payment_method === 'transfer' ? ['Titular: ASOC DE VECINOS VEGA DE SAN JUAN'] : []),
     `Nombre: ${line(o.full_name)}`, `Email: ${line(o.email)}`, `Teléfono: ${line(o.phone)}`,
     `Urbanización: ${line(o.urbanization)}`, `Calle: ${line(o.street)}`, `Número: ${line(o.street_number)}`,
     `Bloque: ${line(o.block)}`, `Piso: ${line(o.floor)}`, `Letra: ${line(o.letter)}`, `Comentarios: ${line(o.comments)}`,
