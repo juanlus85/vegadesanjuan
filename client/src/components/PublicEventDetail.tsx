@@ -73,7 +73,7 @@ export default function PublicEventDetail() {
           <p><MapPin size={19} /> <span>{event.location || 'Lugar pendiente de confirmar'}</span></p>
           {mapsUrl && <a className="event-map-link" href={mapsUrl} target="_blank" rel="noopener noreferrer">Ver en Google Maps <ArrowUpRight size={16} /></a>}</div>
         {event.description && <div className="event-detail-description"><h2>Sobre la actividad</h2><p>{event.description}</p></div>}
-        {event.ticketsEnabled && event.priceConfirmed && <p className="event-detail-prices">Precio familiar: {money(event.memberPriceCents)} · Invitados: {money(event.guestPriceCents)}{event.publicBooking ? ` · No socios: ${money(event.guestPriceCents)} por persona` : ''}</p>}
+        {event.ticketsEnabled && event.priceConfirmed && <p className="event-detail-prices">Precio Asociado: {money(event.memberPriceCents)} · Invitados: {money(event.guestPriceCents)}{event.publicBooking ? ` · No socios: ${money(event.guestPriceCents)} por persona` : ''}</p>}
         {event.publicBooking ? <Link className="button button-green" to="/cartero-real">Ir a la inscripción <ArrowRight size={18} /></Link>
           : event.future ? <Link className="underlined-link" to="/socios/eventos">Consultar en el área de socios <ArrowUpRight size={17} /></Link> : <p>Esta actividad ya ha comenzado o ha finalizado.</p>}
       </div>

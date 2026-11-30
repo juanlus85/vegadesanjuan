@@ -1,6 +1,6 @@
 {
   "name": "vega-de-san-juan",
-  "version": "1.5.8",
+  "version": "1.5.9",
   "private": true,
   "type": "module",
   "packageManager": "npm@10.8.2",

@@ -7,6 +7,8 @@ En la reserva pública del Cartero Real, preseleccionar «Transferencia (Prefere
 
 Debajo de la declaración de socio, mostrar en letra pequeña: «La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.»
 
+En la ficha pública del evento, llamar «Precio Asociado» al precio de socio, sin modificar su cálculo.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

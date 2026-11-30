@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: precio de asociado en el evento
+
+- [x] En la ficha pública del evento, sustituir «Precio familiar» por «Precio Asociado», sin cambiar el importe.
+
 ## Solicitud: aviso de comprobación en la reserva pública
 
 - [x] Indicar en letra pequeña: «La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.»
