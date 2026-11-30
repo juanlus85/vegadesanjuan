@@ -110,3 +110,10 @@
 .pv-event-image-editor h3, .pv-event-image-editor p { margin: 0; }
 .pv-event-image-editor label { display: grid; gap: 7px; color: #536e65; font-size: 12px; font-weight: 700; }
 .pv-event-image-preview { width: min(360px, 100%); max-height: 250px; object-fit: contain; background: #f1f7f3; }
+.pv-slug-field { display: grid; gap: 7px; min-width: 0; }
+.pv-slug-input { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pv-slug-input span { flex: 0 0 auto; color: #536e65; font-size: 13px; }
+.pv-form .pv-slug-input input { flex: 1; min-width: 0; }
+.pv-slug-help { color: #536e65; font-size: 11px; line-height: 1.5; }
+.pv-slug-error { color: #9d5149; font-size: 12px; }
+.pv-slug-field .pv-note { overflow-wrap: anywhere; }

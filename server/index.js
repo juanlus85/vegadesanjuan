@@ -101,7 +101,7 @@ async function manualSchemaGate(req, res, next) {
   if (!manualStripeEnabled) return rejectManualGate(req, res, 'El modo provisional de Stripe está deshabilitado.');
   if (req.method === 'POST' && req.baseUrl === '/api/admin/stripe-manual') {
     const year = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Madrid', year: 'numeric' }).format(new Date()));
-    if (!Number.isInteger(year) || year < 2027) return res.status(409).json({ ok: false, error: '2026 está exento; la conciliación de cuotas anuales comienza en 2027.' });
+    if (!Number.isInteger(year) || year < 2027) return res.status(409).json({ ok: false, error: 'La conciliación de cuotas anuales comienza en 2027.' });
   }
   // Una conexión conserva los bloqueos de metadatos hasta que termine el
   // handler; limitar a una por proceso evita agotar el pool con verificaciones.
@@ -206,7 +206,13 @@ app.get('/sitemap.xml', (_req, res) => {
 });
 app.get('*', async (req, res) => {
   const isPrivate = /^\/(socios|admin)(\/|$)/.test(req.path);
-  const meta = pageMeta[req.path] || (/^\/eventos\/[1-9]\d*\/?$/.test(req.path) ? ['Actividad | Vega de San Juan', 'Consulta los detalles de esta actividad de la Asociación de Vecinos Vega de San Juan.'] : null);
+  const eventPath = /^\/eventos\/([^/]+)\/?$/.exec(req.path);
+  const eventIdentifier = eventPath?.[0] === req.path ? eventPath?.[1] : undefined;
+  const numericId = eventIdentifier && /^[1-9]\d*$/.exec(eventIdentifier);
+  const slug = eventIdentifier && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(eventIdentifier);
+  const isEvent = !!eventIdentifier && (numericId?.[0] === eventIdentifier ||
+    (eventIdentifier.length <= 60 && slug?.[0] === eventIdentifier && !/^[0-9]+$/.test(eventIdentifier)));
+  const meta = pageMeta[req.path] || (isEvent ? ['Actividad | Vega de San Juan', 'Consulta los detalles de esta actividad de la Asociación de Vecinos Vega de San Juan.'] : null);
   if (!meta && !isPrivate) return res.status(404).type('html').send('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="robots" content="noindex"><title>Página no encontrada</title><h1>Página no encontrada</h1><p><a href="/">Volver al inicio</a></p></html>');
   try {
     let html = await fs.readFile(path.join(dist, 'index.html'), 'utf8');

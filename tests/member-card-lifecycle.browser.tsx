@@ -28,9 +28,10 @@ const identityUser = { user: { id: 12, familyId: 21, name: 'Persona B', email: '
 const identityFamily = { user: { id: 11, familyId: 22, name: 'Persona A', email: 'a@example.invalid', role: 'member' }, family: { id: 22, status: 'active' } };
 const annualCharge = { id: 31, family_id: 21, kind: 'annual', year: 2027, status: 'pending', amount_cents: 2000, due_date: '2027-01-01', description: 'Cuota anual sintética 2027' };
 const oldProof = { id: '12345678-1234-4234-8234-123456789abc', original_name: 'sintetico.pdf' };
-// 2026 no genera cuota; los casos negativos insertan deliberadamente datos
-// inconsistentes para comprobar que no se ofrece ningún pago en ese año.
-const charges = scenario === 'annual-2026-pending' ? [{ ...annualCharge, year: 2026, due_date: '2026-01-01' }] :
+// Se representa el cargo histórico exento y también casos inconsistentes para
+// comprobar la presentación y que no se ofrece ningún pago en ese año.
+const charges = scenario === 'annual-2026-exempt' ? [{ ...annualCharge, year: 2026, due_date: '2026-01-01', description: 'Cuota anual 2026: exenta', amount_cents: 0, status: 'exempt' }] :
+  scenario === 'annual-2026-pending' ? [{ ...annualCharge, year: 2026, due_date: '2026-01-01' }] :
   scenario === 'annual-2026-future' ? [annualCharge] : in2026 || scenario === 'annual-2027-no-charge' ? [] :
   scenario === 'annual-2027-ineligible' ? [{ ...annualCharge, amount_cents: 1999 }] :
   scenario === 'annual-2027-future-due' ? [{ ...annualCharge, due_date: '2027-12-01' }] :
@@ -269,10 +270,11 @@ async function main() {
       noNavigation();
     }
   } else if (scenario.startsWith('annual-2026')) {
-    check(document.body.textContent?.includes('2026 está exento'), 'Debe explicarse la exención de 2026');
-    if (scenario === 'annual-2026-exempt') check(charges.length === 0 && document.body.textContent?.includes('Sin cargos registrados'), 'El caso normal de 2026 no debe inventar una cuota');
+    check(document.body.textContent?.includes('Desde 2027, cada cuota anual puede pagarse a partir del 1 de enero de su año'), 'Debe indicarse el inicio de cada cuota anual');
+    check(!/2026[^.]*exent|exent[^.]*2026/i.test(document.body.textContent || ''), 'La exención no debe aparecer en la vista de socio');
+    if (scenario === 'annual-2026-exempt') check(charges.length === 1 && document.body.textContent?.includes('Sin cargos registrados') && !document.body.textContent?.includes('Cuota anual 2026') && !document.body.textContent?.includes('Exento'), 'El cargo histórico exento debe permanecer en los datos, pero no en la vista de socio');
     check(!annualSection() && !checkbox() && !byLabel('Probar suscripción con Stripe') && !document.querySelector('stripe-buy-button'), '2026 no debe ofrecer tarjeta de cuota ni consentimiento, incluso con datos adversarios');
-    if (charges.length) {
+    if (charges.length && scenario !== 'annual-2026-exempt') {
       // Un cargo adversario puede tener justificantes anteriores: consultarlos y
       // permitir borrarlos no autoriza una subida ni convierte 2026 en pagadero.
       await waitFor(() => !!byLabel('Eliminar justificante sintetico.pdf'), 'Debe poder consultarse el justificante existente');

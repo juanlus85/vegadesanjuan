@@ -66,7 +66,8 @@ async function run() {
   if (scenario === 'preexisting') localStorage.setItem(key, 'revision-requerida');
   if (scenario === 'unsupported-lock') Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
   await act(async () => render());
-  check(node.textContent?.includes('2026 está exento'), 'falta exención');
+  check(node.textContent?.includes('Desde 2027, cada cuota anual puede pagarse a partir del 1 de enero de su año'), 'falta información sobre la cuota anual');
+  check(!/2026[^.]*exent|exent[^.]*2026/i.test(node.textContent || ''), 'no debe mostrarse la exención');
   if (scenario === 'preexisting') {
     check(!node.querySelector('form') && localStorage.getItem(key) !== null && posts === 0, 'la marca histórica debe bloquear');
     await act(async () => root.render(null)); await act(async () => render());

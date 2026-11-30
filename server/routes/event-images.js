@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import db from '../lib/db.js';
 import { requireAdmin } from '../lib/auth.js';
 import { madridDateTime } from '../lib/stripe.js';
+import { eventSlugColumns, eventSlugFromRow, eventSlugJoins, isEventSlug } from '../lib/event-slugs.js';
 
 const router = Router();
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -80,12 +81,19 @@ async function respondImage(req, res, publicOnly) {
 router.get('/public/events/:id/image', wrap((req, res) => respondImage(req, res, true)));
 router.get('/admin/events/:id/image', requireAdmin, wrap((req, res) => respondImage(req, res, false)));
 router.get('/public/events/:id', wrap(async (req, res) => {
-  const id = eventId(req.params.id);
+  const selector = req.params.id;
+  const numeric = /^[0-9]+$/.exec(selector);
+  const isNumeric = !!numeric && numeric[0] === selector;
+  const id = isNumeric ? eventId(selector) : null;
+  if (!isNumeric && !isEventSlug(selector)) throw fail(400, 'Dirección de evento no válida.');
+  const slugKey = isNumeric ? null : `event_slug:${selector}`;
   const [rows] = await db.execute(`SELECT e.id,e.title,e.description,e.location,DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at,
     e.tickets_enabled,e.price_confirmed,e.member_price_cents,e.guest_price_cents,
-    p.public_cartero,p.transfer_allowed,p.bizum_allowed,p.bizum_destination
-    FROM events e LEFT JOIN event_payment_config p ON p.event_id=e.id WHERE e.id=? AND e.published=1`, [id]);
-  if (rows.length !== 1) throw fail(404, 'Evento no encontrado.');
+    p.public_cartero,p.transfer_allowed,p.bizum_allowed,p.bizum_destination${isNumeric ? '' : `, ${eventSlugColumns}`}
+    FROM events e LEFT JOIN event_payment_config p ON p.event_id=e.id ${isNumeric ? '' : eventSlugJoins}
+    WHERE ${isNumeric ? 'e.id=?' : 'event_slug_by_slug.setting_key = ? AND BINARY event_slug_by_slug.setting_key = BINARY ? AND BINARY event_slug_by_event.setting_value = BINARY ?'}
+    AND e.published=1`, isNumeric ? [id] : [slugKey, slugKey, selector]);
+  if (rows.length !== 1 || (!isNumeric && eventSlugFromRow(rows[0]) !== selector)) throw fail(404, 'Evento no encontrado.');
   const e = rows[0], now = new Date(), localNow = madridDateTime(now);
   const repeated = madridDateTime(new Date(now.getTime() - 3600000)) === localNow && String(e.starts_at).slice(0, 13) === localNow.slice(0, 13);
   const future = e.starts_at > localNow && !repeated;

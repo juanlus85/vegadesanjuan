@@ -10,13 +10,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom';
 
 const appPath = fileURLToPath(new URL('../client/src/App.tsx', import.meta.url));
-const initialPreference = "useState<PaymentPreference>('manual')";
 
 // Compila en memoria; los efectos de React no se ejecutan durante el renderizado estático.
-// Cambiar solo el estado inicial en memoria permite comprobar las otras modalidades sin abrir un navegador.
-async function renderRegistration(preference) {
-  const source = await readFile(appPath, 'utf8');
-  assert.equal(source.split(initialPreference).length, 2, 'debe existir un único estado inicial de modalidad');
+async function renderRegistration() {
   const result = await build({
     entryPoints: [appPath],
     bundle: true,
@@ -27,16 +23,6 @@ async function renderRegistration(preference) {
     jsx: 'automatic',
     loader: { '.css': 'empty' },
     logLevel: 'silent',
-    plugins: [{
-      name: 'initial-payment-preference',
-      setup(builder) {
-        builder.onLoad({ filter: /App\.tsx$/ }, () => ({
-          contents: source.replace(initialPreference, `useState<PaymentPreference>('${preference}')`),
-          loader: 'tsx',
-          resolveDir: dirname(appPath),
-        }));
-      },
-    }],
   });
   const compiled = new Module(appPath);
   compiled.filename = appPath;
@@ -49,27 +35,17 @@ async function renderRegistration(preference) {
   return { html, paymentOptions: fieldset[1] };
 }
 
-function selectedPreference(html) {
-  const radios = [...html.matchAll(/<input\b[^>]*type="radio"[^>]*>/g)].map(match => match[0]);
-  const selected = radios.filter(radio => /\bchecked=""/.test(radio));
-  assert.equal(selected.length, 1);
-  return selected[0].match(/\bvalue="([^"]+)"/)[1];
-}
-
 function assertPaymentNotice(html) {
-  assert.match(html, /El alta no inicia ningún pago y 2026 está exento\./);
-  assert.match(html, /Desde 2027, con tu familia aprobada y una cuota pendiente, podrás iniciar el pago con tarjeta en el panel de socios\./);
-  assert.match(html, /La asociación comprobará el pago manualmente\./);
+  assert.match(html, /El alta no realiza ningún cobro\. La asociación revisa los pagos manualmente\./);
+  assert.doesNotMatch(html, /2026[^<.]*exent|exent[^<.]*2026/i);
 }
 
 test('la modalidad manual muestra los datos de transferencia y no exige pagar para el alta', async () => {
-  const { paymentOptions: html } = await renderRegistration('manual');
-  assert.equal(selectedPreference(html), 'manual');
+  const { paymentOptions: html } = await renderRegistration();
   assert.match(html, /<dt>IBAN<\/dt><dd>ES22 0081 0265 9800 0147 6850<\/dd>/);
   assert.match(html, /<dt>Titular<\/dt><dd>Asociación de Vecinos Vega de San Juan<\/dd>/);
   assert.match(html, /<dt>Concepto<\/dt><dd>Nombre o domicilio y, si ayuda, el año de la cuota\.<\/dd>/);
   assert.match(html, /20,00 € por familia\/vivienda y año, a partir del 1 de enero de 2027/);
-  assert.match(html, /2026 está exento: no corresponde transferir la cuota de 2026/);
   assert.match(html, /El alta no exige pagar ahora/);
   assert.match(html, /consulta con la asociación si tienes alguna cuota vencida/);
   assertPaymentNotice(html);
@@ -80,18 +56,16 @@ test('la modalidad manual muestra los datos de transferencia y no exige pagar pa
   assert.match(html, /PDF, JPEG o PNG; máximo 8 MiB\. Se enviará después de registrar el alta\./);
 });
 
-for (const preference of ['single_card', 'subscription']) {
-  test(`la modalidad ${preference} informa de las condiciones de pago y oculta el bloque manual`, async () => {
-    const { paymentOptions: html } = await renderRegistration(preference);
-    assert.equal(selectedPreference(html), preference);
-    assertPaymentNotice(html);
-    assert.doesNotMatch(html, /ES22 0081 0265 9800 0147 6850|Datos para transferencia|transfer-proof/);
-  });
-}
+test('el formulario de alta no ofrece controles de tarjeta ni suscripción', async () => {
+  const { paymentOptions: html } = await renderRegistration();
+  assert.doesNotMatch(html, /name="paymentPreference"|stripe-buy-button|single_card|subscription/i);
+  assertPaymentNotice(html);
+});
 
 test('el alta informa de la privacidad, requiere consentimiento y no cobra ni pide tarjeta', async () => {
-  const { html } = await renderRegistration('manual');
-  assert.match(html, /2026 está exento\. La cuota anual se aplica desde el 1 de enero de 2027\./);
+  const { html } = await renderRegistration();
+  assert.match(html, /Las cuotas anuales desde 2027 son exigibles a partir del 1 de enero de cada año\./);
+  assert.doesNotMatch(html, /2026[^<.]*exent|exent[^<.]*2026/i);
   assert.match(html, /Al completar este formulario no se realiza ningún cobro ni se solicitan datos de tarjeta\./);
   assert.match(html, /Al solicitar el alta no se realiza ningún pago\./);
   const privacy = html.match(/<div class="privacy-box">([\s\S]*?)<\/div>/)?.[1];

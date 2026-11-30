@@ -87,7 +87,11 @@ try {
   const updated = await request('/api/member/summary',{cookie:a.cookie});
   assert.equal(updated.status,200,JSON.stringify(updated.json));
   const year = Number(new Intl.DateTimeFormat('en',{timeZone:'Europe/Madrid',year:'numeric'}).format(new Date()));
-  if (year === 2026) { const exempt = updated.json.charges.find(c => c.year === 2026); assert.ok(exempt); assert.equal(exempt.status,'exempt'); assert.equal(exempt.amount_cents,0); }
+  if (year === 2026) {
+    assert.equal(updated.json.charges.some(c => c.kind === 'annual' && c.year === 2026 && c.status === 'exempt'), false);
+    const [internal] = await db.execute("SELECT status, amount_cents FROM charges WHERE family_id = ? AND kind = 'annual' AND year = 2026", [a.json.family.id]);
+    assert.equal(internal.length, 1); assert.equal(internal[0].status, 'exempt'); assert.equal(internal[0].amount_cents, 0);
+  }
   const historic = await request('/api/admin/families',{method:'POST',cookie:admin.cookie,data:{name:'Familia histórica temporal',address:`Histórico ${nonce}`,phone:'',status:'active',source:'Prueba temporal automatizada',existingBefore2026:true}});
   assert.equal(historic.status,201,JSON.stringify(historic.json)); familyIds.push(historic.json.id);
   const listedHistoric = (await request('/api/admin/families',{cookie:admin.cookie})).json.families.find(family => family.id === historic.json.id);

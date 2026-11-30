@@ -8,6 +8,7 @@ import { checkOrigin, requireUser, requireAdmin } from '../lib/auth.js';
 import { madridYear } from '../lib/annual.js';
 import { EDITABLE_SETTINGS, PUBLIC_SETTINGS, getSettings, validateSetting, isEmail, mailConfigured, sendMail, verifySmtp, logSmtpFailure } from '../lib/mail.js';
 import { claimManualBankReference } from './events.js';
+import { eventSlugColumns, eventSlugJoins, withEventSlug } from '../lib/event-slugs.js';
 
 const router = Router();
 router.use(checkOrigin);
@@ -327,10 +328,10 @@ router.get('/public/config', wrap(async (_req, res) => {
   const all = await getSettings(), settings = {};
   for (const key of PUBLIC_SETTINGS) if (all[key] != null) settings[key] = all[key];
   const [upcomingEvents] = await db.execute(`SELECT e.id, e.title, e.description, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, e.location, e.tickets_enabled,
-    e.member_price_cents, e.guest_price_cents, e.price_confirmed, CASE WHEN p.public_cartero = 1 THEN 1 ELSE 0 END AS public_cartero
-    FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id
+    e.member_price_cents, e.guest_price_cents, e.price_confirmed, CASE WHEN p.public_cartero = 1 THEN 1 ELSE 0 END AS public_cartero, ${eventSlugColumns}
+    FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id ${eventSlugJoins}
     WHERE e.published = TRUE AND e.starts_at >= ? ORDER BY e.starts_at ASC LIMIT 10`, [madridNow()]);
-  res.json({ ok: true, settings, upcomingEvents });
+  res.json({ ok: true, settings, upcomingEvents: upcomingEvents.map(withEventSlug) });
 }));
 router.post('/contact', contactLimit, wrap(async (req, res) => {
   const data = body(req), name = text(data.name, 'El nombre', 160), email = emailOf(data.email), message = text(data.message, 'El mensaje', 10000, { multiline: true });
@@ -473,7 +474,15 @@ async function memberSummary(req, res, version) {
     const [charges] = await conn.execute('SELECT id, family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, created_at FROM charges WHERE family_id = ? ORDER BY due_date DESC, id DESC', [familyId]);
     const [payments] = await conn.execute('SELECT id, family_id, charge_id, ticket_order_id, amount_cents, provider, status, reference, paid_at, created_at FROM payments WHERE family_id = ? ORDER BY created_at DESC, id DESC', [familyId]);
     const [historicalStanding] = await conn.execute('SELECT year, status, source, recorded_by AS recordedBy, recorded_at AS recordedAt FROM historical_standing WHERE family_id = ? ORDER BY year DESC', [familyId]);
-    return { family: families[0], members, charges, payments, historicalStanding };
+    const hiddenCharge = charge => charge.kind === 'annual' && Number(charge.year) === 2026 && charge.status === 'exempt';
+    // Solo identificadores aptos para consultar justificantes, sin datos del cargo.
+    const historicalProofChargeIds = charges.filter(hiddenCharge).map(charge => Number(charge.id))
+      .filter(id => Number.isSafeInteger(id) && id > 0);
+    const visibleCharges = charges
+      .filter(charge => !hiddenCharge(charge))
+      .map(charge => charge.kind === 'annual' && Number(charge.year) === 2026 && /exent|exenci[oó]n/i.test(String(charge.description))
+        ? { ...charge, description: 'Cuota anual 2026' } : charge);
+    return { family: families[0], members, charges: visibleCharges, payments, historicalStanding, historicalProofChargeIds };
   });
   res.json({ ok: true, ...(identity ? { identity } : {}), ...summary });
 }
@@ -1042,7 +1051,7 @@ router.post('/admin/charges/:id/mark-paid', requireAdmin, wrap(async (req, res) 
     if (typeof charge.family_id !== 'string' || !/^\d+$/.test(charge.family_id) || charge.family_id !== lookup[0].family_id) throw new HttpError(409, 'La familia del cargo ha cambiado; vuelve a consultar los datos.');
     if (charge.status !== 'pending' || Number(charge.amount_cents) < 1) throw new HttpError(409, 'El cargo no está pendiente de pago o es una exención.');
     if (!['annual', 'extra'].includes(charge.kind)) throw new HttpError(409, 'El tipo de cargo debe revisarse antes de registrar el pago.');
-    if (charge.kind === 'annual' && Number(charge.year) === 2026) throw new HttpError(409, 'La cuota anual de 2026 está exenta; el registro requiere revisión.');
+    if (charge.kind === 'annual' && Number(charge.year) === 2026) throw new HttpError(409, 'La cuota anual indicada requiere revisión antes de registrar el pago.');
     if (charge.kind === 'annual' && families[0].stripe_subscription_id != null) throw new HttpError(409, 'Hay una suscripción de tarjeta asociada; concíliala o cancélala antes de registrar otro pago anual.');
     if (charge.kind === 'annual') {
       const [subscriptionAttempts] = await conn.execute('SELECT id FROM subscription_attempts WHERE family_id = ? LIMIT 1 FOR UPDATE', [charge.family_id]);

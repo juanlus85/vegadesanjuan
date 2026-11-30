@@ -26,8 +26,8 @@ const code = bundle.outputFiles[0].text;
 const user = { id: 101, familyId: 201, name: 'Persona ficticia' };
 const defaultFamily = { id: 201, status: 'active', payment_preference: 'manual', payment_method: 'manual' };
 
-function render({ path = '/socios/cuotas', family = defaultFamily, charges = [], payments = [], loading = false, gate = null, signedIn = true, testCardStatus = null, year = 2026 } = {}) {
-  const initial = { 0: signedIn ? user : null, 1: { family, members: [], charges, payments }, 4: loading, 5: gate, 14: testCardStatus };
+function render({ path = '/socios/cuotas', family = defaultFamily, charges = [], payments = [], historicalProofChargeIds = [], loading = false, gate = null, signedIn = true, testCardStatus = null, year = 2026 } = {}) {
+  const initial = { 0: signedIn ? user : null, 1: { family, members: [], charges, payments, historicalProofChargeIds }, 4: loading, 5: gate, 14: testCardStatus };
   let cursor = 0;
   let fetchCalls = 0;
   const react = {
@@ -86,7 +86,8 @@ test('cuotas muestra los datos públicos exactos en una lista semántica y sin c
   ]) {
     assert.ok(section.includes(`<dt><strong>${label}</strong></dt><dd style="margin:0;overflow-wrap:anywhere">${detail}</dd>`), `falta o cambió ${label}`);
   }
-  assert.match(section, /2026 está exento: no hay cuota que pagar por ese año/);
+  assert.match(section, /Desde 2027, cada cuota anual puede pagarse a partir del 1 de enero de su año/);
+  assert.doesNotMatch(html, /2026[^<.]*exent|exent[^<.]*2026/i);
   assert.match(section, /La transferencia no se marca como pagada automáticamente: administración la verifica y la registra/);
   assert.match(section, /Antes de transferir, comprueba tus cargos/);
   assert.match(section, /href="\/contacto"/);
@@ -99,7 +100,8 @@ test('la información se mantiene disponible con distintas preferencias y sin ge
     for (const year of [2026, 2027]) {
       const html = render({ family: { ...defaultFamily, payment_preference: preference }, year });
       const section = transferSection(html);
-      assert.match(section, /2026 está exento/);
+      assert.match(section, /Desde 2027, cada cuota anual puede pagarse a partir del 1 de enero de su año/);
+      assert.doesNotMatch(html, /2026[^<.]*exent|exent[^<.]*2026/i);
       assert.match(section, /20 € por familia y año desde el 1 de enero de 2027/);
       assert.doesNotMatch(html, /Cuota anual 2026|Cuota 2026|2026[^<.]*pendiente de pago/i);
       assert.match(html, /Sin cargos registrados/);
@@ -107,6 +109,47 @@ test('la información se mantiene disponible con distintas preferencias y sin ge
       assert.doesNotMatch(html, /Al corriente según tus cargos/);
     }
   }
+});
+
+test('la vista omite únicamente la cuota anual exenta de 2026 sin modificar los registros sintéticos', () => {
+  const charges = [
+    { id: 1, kind: 'annual', year: 2026, description: 'Cuota anual 2026: exenta', amount_cents: 0, status: 'exempt' },
+    { id: 2, kind: 'annual', year: 2027, description: 'Cuota anual 2027', amount_cents: 2000, status: 'pending' },
+    { id: 3, kind: 'extra', year: 2026, description: 'Cargo extraordinario', amount_cents: 100, status: 'pending' },
+    { id: 4, kind: 'annual', year: 2025, description: 'Cuota anual 2025', amount_cents: 2000, status: 'paid' },
+  ];
+  const original = JSON.stringify(charges);
+  const html = render({ charges, year: 2027 });
+  assert.doesNotMatch(html, /Cuota anual 2026|>Exento</i);
+  assert.match(html, /Cuota anual 2027/);
+  assert.match(html, /Cargo extraordinario/);
+  assert.match(html, /Cuota anual 2025/);
+  assert.equal(JSON.stringify(charges), original);
+  const onlyHistorical = render({ charges: [charges[0]], year: 2026 });
+  assert.match(onlyHistorical, /Sin cargos registrados/);
+  assert.doesNotMatch(onlyHistorical, /2026[^<.]*exent|exent[^<.]*2026|>Exento</i);
+});
+
+test('justificantes anteriores: sección neutral solo con IDs y sin subidas', () => {
+  const html = render({ historicalProofChargeIds: [31] });
+  const section = html.match(/<section class="pv-card"><h2>Justificantes anteriores<\/h2>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(section);
+  assert.match(section, /Puedes consultar y eliminar los justificantes existentes/);
+  assert.match(section, /No se admiten nuevas subidas/);
+  assert.doesNotMatch(section, /<form|type="file"|Enviar justificante|2026|exent|exenci[oó]n/i);
+  assert.doesNotMatch(render(), /Justificantes anteriores/);
+  assert.doesNotMatch(render({ path: '/socios', historicalProofChargeIds: [31] }), /Justificantes anteriores/);
+});
+
+test('un cargo anómalo de 2026 conserva su estado y acceso al justificante sin exponer una descripción de exención', () => {
+  const charge = { id: 8, kind: 'annual', year: 2026, description: 'Cuota 2026 — exenta', amount_cents: 0, status: 'pending' };
+  const original = JSON.stringify(charge);
+  const html = render({ charges: [charge], year: 2026 });
+  assert.match(html, /Cuota anual 2026/);
+  assert.match(html, /Pendiente/);
+  assert.match(html, /Justificante opcional/);
+  assert.doesNotMatch(html, /exent|exenci[oó]n/i);
+  assert.equal(JSON.stringify(charge), original);
 });
 
 test('una transferencia informativa no altera el estado de cargos y pagos sintéticos', () => {

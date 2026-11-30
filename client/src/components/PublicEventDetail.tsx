@@ -7,6 +7,14 @@ type PublicEvent = {
   future: boolean; publicBooking: boolean; ticketsEnabled: boolean; priceConfirmed: boolean;
   memberPriceCents: number; guestPriceCents: number;
 };
+export function isEventSlug(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 60) return false;
+  const match = /^[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(value);
+  return !!match && match[0] === value && !/^[0-9]+$/.test(value);
+}
+export function isEventIdentifier(value: string): boolean {
+  return /^[1-9]\d*$/.exec(value)?.[0] === value || isEventSlug(value);
+}
 export function EventImage({ src, className, alt = '' }: { src: string; className: string; alt?: string }) {
   const [loaded, setLoaded] = useState(false);
   useEffect(() => setLoaded(false), [src]);
@@ -25,11 +33,15 @@ export default function PublicEventDetail() {
   useEffect(() => {
     let alive = true;
     setStatus('loading'); setEvent(null);
-    if (!id || !/^[1-9]\d*$/.test(id)) { setStatus('missing'); return () => { alive = false; }; }
+    const markMissing = () => {
+      setStatus('missing');
+      document.querySelector('meta[name="robots"]')?.setAttribute('content', 'noindex, nofollow');
+    };
+    if (!id || !isEventIdentifier(id)) { markMissing(); return () => { alive = false; }; }
     fetch(`/api/public/events/${encodeURIComponent(id)}`, { cache: 'no-store' }).then(async response => {
-      if (response.status === 404) { if (alive) setStatus('missing'); return; }
+      if (response.status === 404) { if (alive) markMissing(); return; }
       const data = await response.json();
-      if (!response.ok || data.ok !== true || !data.event) throw new Error();
+      if (!response.ok || data.ok !== true || !data.event || !Number.isSafeInteger(data.event.id) || data.event.id < 1) throw new Error();
       if (alive) { setEvent(data.event as PublicEvent); setStatus('loaded'); }
     }).catch(() => { if (alive) setStatus('error'); });
     return () => { alive = false; };

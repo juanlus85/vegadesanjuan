@@ -116,7 +116,7 @@ function AnnualFlow({ identity, chargeId }: Props) {
   };
   return <section className="pv-payment-choice" aria-label="Pago con tarjeta de cuota anual">
     <strong>Cuota anual con tarjeta: 20,45 €</strong>
-    <p>2026 está exento. Desde 2027, paga esta cuota pendiente una sola vez; la asociación revisará manualmente el pago. Preparar el botón no es pagar.</p>
+    <p>Desde 2027, cada cuota anual puede pagarse a partir del 1 de enero de su año. La asociación revisará manualmente el pago; preparar el botón no es pagar.</p>
     {!intent && !blocked && <form className="pv-form" onSubmit={event => void submit(event)}>
       <label>Modalidad<select value={mode} disabled={busy} onChange={event => { setMode(event.target.value as Mode); setConsent(false); }}>
         <option value="payment">Pago único de esta cuota</option><option value="subscription">Suscripción anual voluntaria</option>

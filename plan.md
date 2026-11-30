@@ -67,3 +67,11 @@ Se limita cada solicitud pública a 20 entradas y hay límites por IP, con restr
 Los administradores podrán asociar, reemplazar y eliminar una imagen opcional desde el panel de cada evento. Se guardará en un subdirectorio separado del almacén privado persistente, sin publicar el directorio de justificantes, con límite de tamaño, autenticación, validación del tipo y sustitución atómica. El reemplazo o eliminación retira el archivo anterior; las imágenes de borradores no son públicas. No se modifica el esquema de base de datos. El almacenamiento depende del directorio persistente UPLOADS_DIR y no es adecuado para contenedores efímeros.
 
 La agenda enlazará cada evento publicado a una ficha pública con su descripción, fecha, hora y lugar cuando se conozcan, e imagen cuando exista. El enlace de reserva pública se muestra únicamente cuando el evento Cartero y sus condiciones están habilitados; para otros eventos futuros se dirige al área de socios sin afirmar que exista una reserva pública. Se mantienen los precios, aforo y validaciones existentes sin crear reservas ni cobros.
+
+## Direcciones personalizadas de eventos
+
+Administración podrá indicar un identificador opcional y único de hasta 60 caracteres, con minúsculas, dígitos y guiones interiores; no se admiten identificadores exclusivamente numéricos porque se reservan para las rutas históricas. Los identificadores se guardarán de forma transaccional en MySQL utilizando claves reservadas en la tabla existente de ajustes, sin modificar su esquema. Su edición y comprobación de unicidad forman parte de la operación de guardar el evento. La agenda enlazará a la dirección elegida y la ruta numérica anterior seguirá disponible. Los eventos sin publicar no serán públicos por ninguna de las dos rutas. Se conserva la gestión de imágenes y reservas.
+
+## Comunicación de las cuotas
+
+Se retirarán de los textos visibles las menciones a que 2026 está exento, sin modificar el estado contable interno ni los datos. La información para socios podrá indicar que cada cuota anual, desde 2027, se exige a partir del 1 de enero de su año; esto no modifica la renovación cada 12 meses de la suscripción voluntaria.

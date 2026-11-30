@@ -133,9 +133,9 @@ function checkPrivacyAndPayment() {
   const privacyText = f.querySelector('.privacy-box')?.textContent || '';
   check(privacyText.includes('especialmente de menores') && privacyText.includes('solo si estás autorizado') && privacyText.includes('comentarios'), 'La privacidad informa sobre terceros, menores y comentarios');
   const details = f.querySelector('.transfer-details')?.textContent || '';
-  check(details.includes('ES22 0081 0265 9800 0147 6850') && details.includes('2026 está exento') && details.includes('El alta no exige pagar ahora'), 'Datos de transferencia, IBAN y condiciones');
-  const manual = f.querySelector<HTMLInputElement>('input[name=paymentPreference][value=manual]');
-  check(manual && manual.checked, 'Transferencia/gestión manual seleccionada'); click(manual);
+  check(details.includes('ES22 0081 0265 9800 0147 6850') && details.includes('El alta no exige pagar ahora'), 'Datos de transferencia, IBAN y condiciones');
+  check(document.querySelector('.join-facts')?.textContent?.includes('Las cuotas anuales desde 2027 son exigibles a partir del 1 de enero de cada año') && !/2026[^.]*exent|exent[^.]*2026/i.test(document.querySelector('.register-page')?.textContent || ''), 'Condiciones de la cuota sin mostrar exención');
+  check(!f.querySelector('input[name=paymentPreference]'), 'El alta no ofrece modalidades de tarjeta');
   check(!f.checkValidity(), 'Sin consentimiento el formulario es inválido');
   click(f.querySelector<HTMLButtonElement>('button[type=submit], button.button-full')!);
   check(calls.every(call => call.path !== '/api/auth/register/v2'), 'Sin privacidad no se debe registrar');
@@ -149,13 +149,10 @@ function submit() {
   check(button.disabled && button.textContent?.includes('Enviando solicitud'), 'Estado de envío ocupado');
   const controls = [...f.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>('input, select, textarea, button')];
   check(controls.length > 10 && controls.every(control => control.matches(':disabled')), 'Todos los controles están bloqueados mientras se envía');
-  const manual = f.querySelector<HTMLInputElement>('input[name=paymentPreference][value=manual]')!;
-  const card = f.querySelector<HTMLInputElement>('input[name=paymentPreference][value=single_card]')!;
   const file = f.querySelector<HTMLInputElement>('#transfer-proof')!;
   const selectedFile = file.files?.[0];
-  click(card);
-  check(manual.checked && !card.checked && f.querySelector('#transfer-proof') === file && file.files?.[0] === selectedFile,
-    'No se puede cambiar la modalidad ni el justificante durante el envío');
+  check(!f.querySelector('input[name=paymentPreference]') && f.querySelector('#transfer-proof') === file && file.files?.[0] === selectedFile,
+    'El alta no ofrece modalidades de tarjeta y mantiene el justificante durante el envío');
   const remove = [...f.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('Quitar justificante'));
   if (remove) { click(remove); check(file.files?.[0] === selectedFile && f.querySelector('#transfer-proof') === file, 'No se puede quitar el archivo durante el envío'); }
   const registers = calls.filter(call => call.path === '/api/auth/register/v2');
