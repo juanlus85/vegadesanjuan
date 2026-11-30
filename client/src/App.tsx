@@ -5,6 +5,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, HeartHandshake, MapP
 import MemberArea from './components/MemberArea';
 import AdminArea from './components/AdminArea';
 import PublicCarteroReal from './components/PublicCarteroReal';
+import PublicEventDetail, { EventImage, eventDate } from './components/PublicEventDetail';
 import RegistrationAddress from './components/RegistrationAddress';
 import RegistrationHousehold, { createEmptyRegistrationHousehold, validateRegistrationHousehold } from './components/RegistrationHousehold';
 import type { RegistrationHouseholdValue } from './components/RegistrationHousehold';
@@ -67,14 +68,15 @@ function RouteEffects() {
       '/acceso': 'Acceso socios | Vega de San Juan',
       '/cartero-real': 'Reserva del Cartero Real | Vega de San Juan',
     };
-    document.title = titles[pathname] || (pathname.startsWith('/admin') ? 'Administración | Vega de San Juan' : pathname.startsWith('/socios') ? 'Área de socios | Vega de San Juan' : 'Página no encontrada | Vega de San Juan');
+    const isEvent = /^\/eventos\/[1-9]\d*\/?$/.test(pathname);
+    document.title = titles[pathname] || (isEvent ? 'Actividad | Vega de San Juan' : pathname.startsWith('/admin') ? 'Administración | Vega de San Juan' : pathname.startsWith('/socios') ? 'Área de socios | Vega de San Juan' : 'Página no encontrada | Vega de San Juan');
     let robots = document.querySelector('meta[name="robots"]');
     if (!robots) {
       robots = document.createElement('meta');
       robots.setAttribute('name', 'robots');
       document.head.appendChild(robots);
     }
-    robots.setAttribute('content', pathname.startsWith('/socios') || pathname.startsWith('/admin') || pathname === '/acceso' || !titles[pathname] ? 'noindex, nofollow' : 'index, follow');
+    robots.setAttribute('content', pathname.startsWith('/socios') || pathname.startsWith('/admin') || pathname === '/acceso' || (!titles[pathname] && !isEvent) ? 'noindex, nofollow' : 'index, follow');
     if (hash) {
       const id = decodeURIComponent(hash.slice(1));
       requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
@@ -151,12 +153,6 @@ function EventList() {
     }).catch(() => { if (mounted) setStatus('error'); });
     return () => { mounted = false; };
   }, []);
-  const dateLabel = (value?: string) => {
-    if (!value) return 'Fecha pendiente de confirmar';
-    const parts = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (!parts) return 'Fecha pendiente de confirmar';
-    return new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))));
-  };
   const hasPublicBooking = (event: Event) => event.public_cartero === true || event.public_cartero === 1 || event.public_cartero === '1';
   const visibleEvents = [...events.filter(hasPublicBooking), ...events.filter(event => !hasPublicBooking(event))].slice(0, 3);
   return <div className="agenda" aria-live="polite">
@@ -164,7 +160,7 @@ function EventList() {
     {status === 'loading' && <p>Cargando próximas actividades…</p>}
     {status === 'error' && <p>La agenda no está disponible en este momento. Puedes consultarnos para saber más.</p>}
     {status === 'loaded' && events.length === 0 && <p>Aún no hay próximas actividades publicadas. ¡Vuelve pronto!</p>}
-    {status === 'loaded' && visibleEvents.map((event, index) => <div className="event-row" key={event.id ?? index}><div><strong>{event.title || 'Actividad de la asociación'}</strong><span>{dateLabel(event.startsAt || event.starts_at)}{event.location ? ` · ${event.location}` : ''}</span>{hasPublicBooking(event) && <Link className="underlined-link" to="/cartero-real">Reservar entradas <ArrowUpRight size={16} /></Link>}</div><ArrowUpRight size={18} aria-hidden="true" /></div>)}
+    {status === 'loaded' && visibleEvents.map(event => event.id && <Link className="event-row" key={event.id} to={`/eventos/${event.id}`}><EventImage src={`/api/public/events/${event.id}/image`} className="event-row-image" /><div><strong>{event.title || 'Actividad de la asociación'}</strong><span>{eventDate(event.startsAt || event.starts_at)}{event.location ? ` · ${event.location}` : ''}</span><span>Ver detalles</span></div><ArrowUpRight size={18} aria-hidden="true" /></Link>)}
   </div>;
 }
 
@@ -425,5 +421,5 @@ export default function App() {
     }).catch(() => { /* Conserva el correo público de referencia si no hay configuración válida. */ });
     return () => { mounted = false; };
   }, []);
-  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/cartero-real" element={<PublicLayout><PublicCarteroReal /></PublicLayout>} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
+  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/cartero-real" element={<PublicLayout><PublicCarteroReal /></PublicLayout>} /><Route path="/eventos/:id" element={<PublicLayout><PublicEventDetail /></PublicLayout>} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
 }

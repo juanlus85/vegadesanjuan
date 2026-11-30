@@ -326,7 +326,7 @@ router.post('/auth/reset-password', resetLimit, wrap(async (req, res) => {
 router.get('/public/config', wrap(async (_req, res) => {
   const all = await getSettings(), settings = {};
   for (const key of PUBLIC_SETTINGS) if (all[key] != null) settings[key] = all[key];
-  const [upcomingEvents] = await db.execute(`SELECT e.id, e.title, e.description, e.starts_at, e.location, e.tickets_enabled,
+  const [upcomingEvents] = await db.execute(`SELECT e.id, e.title, e.description, DATE_FORMAT(e.starts_at, '%Y-%m-%d %H:%i:%s') AS starts_at, e.location, e.tickets_enabled,
     e.member_price_cents, e.guest_price_cents, e.price_confirmed, CASE WHEN p.public_cartero = 1 THEN 1 ELSE 0 END AS public_cartero
     FROM events e LEFT JOIN event_payment_config p ON p.event_id = e.id
     WHERE e.published = TRUE AND e.starts_at >= ? ORDER BY e.starts_at ASC LIMIT 10`, [madridNow()]);

@@ -47,6 +47,12 @@ export function checkOrigin(req, res, next) {
   if (!origin && req.get('Sec-Fetch-Site') === 'cross-site') return res.status(403).json({ ok: false, error: 'Solicitud de origen cruzado no autorizada.' });
   // Reject browser form submissions and text/plain JSON CSRF; webhook must bypass this middleware.
   const contentType = (req.get('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
+  if (req.method === 'PUT' && /^\/admin\/events\/[1-9]\d*\/image\/?$/i.test(req.path) && contentType === 'application/octet-stream') {
+    if (origin !== configured || req.get('X-Requested-With') !== 'XMLHttpRequest') {
+      return res.status(403).json({ ok: false, error: 'La subida requiere el origen de la aplicación.' });
+    }
+    return next();
+  }
   if (req.method === 'POST' && (req.path === '/member/transfer-proof' || req.path === '/member/transfer-proof/v2' || req.path === '/member/transfer-proof/v3') && contentType === 'application/octet-stream') {
     if (origin !== configured || req.get('X-Requested-With') !== 'XMLHttpRequest') {
       return res.status(403).json({ ok: false, error: 'La subida requiere el origen de la aplicación y X-Requested-With: XMLHttpRequest.' });

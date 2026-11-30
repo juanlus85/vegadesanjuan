@@ -1,0 +1,56 @@
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowRight, ArrowUpRight, CalendarDays, MapPin } from 'lucide-react';
+
+type PublicEvent = {
+  id: number; title: string; description: string | null; location: string | null; startsAt: string;
+  future: boolean; publicBooking: boolean; ticketsEnabled: boolean; priceConfirmed: boolean;
+  memberPriceCents: number; guestPriceCents: number;
+};
+export function EventImage({ src, className, alt = '' }: { src: string; className: string; alt?: string }) {
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => setLoaded(false), [src]);
+  return <img src={src} className={className} alt={alt} style={{ display: loaded ? undefined : 'none' }} onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />;
+}
+export function eventDate(value?: string) {
+  const parts = value?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!parts) return 'Fecha pendiente de confirmar';
+  return new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))));
+}
+const money = (cents: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(Number(cents) / 100);
+export default function PublicEventDetail() {
+  const { id } = useParams();
+  const [event, setEvent] = useState<PublicEvent | null>(null);
+  const [status, setStatus] = useState<'loading' | 'missing' | 'error' | 'loaded'>('loading');
+  useEffect(() => {
+    let alive = true;
+    setStatus('loading'); setEvent(null);
+    if (!id || !/^[1-9]\d*$/.test(id)) { setStatus('missing'); return () => { alive = false; }; }
+    fetch(`/api/public/events/${encodeURIComponent(id)}`, { cache: 'no-store' }).then(async response => {
+      if (response.status === 404) { if (alive) setStatus('missing'); return; }
+      const data = await response.json();
+      if (!response.ok || data.ok !== true || !data.event) throw new Error();
+      if (alive) { setEvent(data.event as PublicEvent); setStatus('loaded'); }
+    }).catch(() => { if (alive) setStatus('error'); });
+    return () => { alive = false; };
+  }, [id]);
+  useEffect(() => { if (event) document.title = `${event.title} | Vega de San Juan`; }, [event]);
+  const time = event?.startsAt?.match(/[ T](\d{2}):(\d{2})/);
+  return <section className="event-detail section-pad"><div className="wrap">
+    <Link className="underlined-link event-back" to="/#actividades">← Volver a actividades</Link>
+    {status === 'loading' && <p>Cargando actividad…</p>}
+    {status === 'missing' && <h1>Esta actividad no está disponible.</h1>}
+    {status === 'error' && <p role="alert">No se ha podido cargar la actividad. Vuelve a intentarlo más tarde.</p>}
+    {event && status === 'loaded' && <div className="event-detail-grid">
+      <div><p className="eyebrow">AGENDA VECINAL</p><h1>{event.title}</h1>
+        <div className="event-detail-meta"><p><CalendarDays size={19} /> <span>{eventDate(event.startsAt)}{time && (time[1] !== '00' || time[2] !== '00') ? ` · ${time[1]}:${time[2]} h` : ' · Hora pendiente de confirmar'}</span></p>
+          <p><MapPin size={19} /> <span>{event.location || 'Lugar pendiente de confirmar'}</span></p></div>
+        {event.description && <div className="event-detail-description"><h2>Sobre la actividad</h2><p>{event.description}</p></div>}
+        {event.ticketsEnabled && event.priceConfirmed && <p className="event-detail-prices">Precio familiar: {money(event.memberPriceCents)} · Invitados: {money(event.guestPriceCents)}{event.publicBooking ? ` · No socios: ${money(event.guestPriceCents)} por persona` : ''}</p>}
+        {event.publicBooking ? <Link className="button button-green" to="/cartero-real">Ir a la inscripción <ArrowRight size={18} /></Link>
+          : event.future ? <Link className="underlined-link" to="/socios/eventos">Consultar en el área de socios <ArrowUpRight size={17} /></Link> : <p>Esta actividad ya ha comenzado o ha finalizado.</p>}
+      </div>
+      <EventImage src={`/api/public/events/${event.id}/image`} className="event-detail-image" alt={`Imagen de ${event.title}`} />
+    </div>}
+  </div></section>;
+}

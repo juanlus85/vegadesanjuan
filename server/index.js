@@ -10,6 +10,7 @@ import { startEventNoticeWorker } from './lib/event-notices.js';
 import { startPublicCarteroNoticeWorker } from './lib/public-cartero-notices.js';
 import coreRouter from './routes/core.js';
 import eventsRouter from './routes/events.js';
+import eventImagesRouter from './routes/event-images.js';
 import publicCarteroRouter from './routes/public-cartero.js';
 import stripeRouter, { webhookHandler } from './routes/stripe.js';
 import transferProofRouter, { validateProofStorage } from './routes/transfer-proofs.js';
@@ -166,7 +167,7 @@ app.use('/api/member/stripe-manual', requireUser, manualSchemaGate);
 app.use('/api/admin/stripe-manual', requireAdmin, manualSchemaGate);
 app.use('/api', createManualStripeIntentRouter({ enabled: manualStripeEnabled }), createAdminManualStripeRouter({ enabled: manualStripeEnabled }));
 app.use('/api', createAdminFamilyImportRouter(), adminEventNoticesRouter, adminEventCardIncidentsRouter, eventCardRouter);
-app.use('/api', coreRouter, eventsRouter, stripeRouter, transferProofRouter);
+app.use('/api', eventImagesRouter, coreRouter, eventsRouter, stripeRouter, transferProofRouter);
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'Ruta no encontrada.' }));
 app.use((error, _req, res, _next) => {
   // JSON parser errors may embed private request data in their message.
@@ -205,7 +206,7 @@ app.get('/sitemap.xml', (_req, res) => {
 });
 app.get('*', async (req, res) => {
   const isPrivate = /^\/(socios|admin)(\/|$)/.test(req.path);
-  const meta = pageMeta[req.path];
+  const meta = pageMeta[req.path] || (/^\/eventos\/[1-9]\d*\/?$/.test(req.path) ? ['Actividad | Vega de San Juan', 'Consulta los detalles de esta actividad de la Asociación de Vecinos Vega de San Juan.'] : null);
   if (!meta && !isPrivate) return res.status(404).type('html').send('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="robots" content="noindex"><title>Página no encontrada</title><h1>Página no encontrada</h1><p><a href="/">Volver al inicio</a></p></html>');
   try {
     let html = await fs.readFile(path.join(dist, 'index.html'), 'utf8');

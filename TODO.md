@@ -1,5 +1,12 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: imágenes y fichas públicas de eventos
+
+- [x] Administración puede añadir una imagen opcional al crear o editar un evento, sustituirla o eliminarla; el archivo anterior se elimina físicamente. Los borradores y los justificantes privados no se exponen.
+- [x] En Actividades se muestra la imagen si existe y cada evento publicado enlaza a una página con su descripción, fecha y demás información disponible; se ofrece inscripción solo mediante el flujo que corresponda y cuando esté activo. No inventar hora ni lugar.
+
+La compilación, el análisis de tipos y una comprobación aislada con base simulada y archivos temporales pasaron; falta verificar el despliegue en el VPS y el uso real desde el panel. No se realizaron reservas ni pagos.
+
 ## Solicitud: pagos manuales y formulario público del Cartero Real
 
 - [ ] **Retirar temporalmente la tarjeta del alta y los eventos.** No ofrecer ni iniciar nuevos pagos con tarjeta en estos flujos; mantener el historial y la recepción de notificaciones de operaciones ya iniciadas, sin cancelar suscripciones existentes ni confundirlas con esta decisión.

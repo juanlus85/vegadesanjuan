@@ -294,3 +294,22 @@ h2 em { color: #008f7b; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* Agenda e información pública de cada actividad */
+.event-row { gap: 15px; text-decoration: none; color: inherit; }
+.event-row > div { flex: 1; min-width: 0; }
+.event-row:hover strong { color: #008b78; }
+.event-row-image { width: 84px; height: 68px; object-fit: cover; flex: 0 0 auto; border-radius: 4px; }
+.event-detail { background: #f8fbf9; min-height: 500px; }
+.event-back { margin-bottom: 36px; }
+.event-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 8%; align-items: start; }
+.event-detail h1 { margin: 0 0 28px; color: #0b4358; font: 400 clamp(44px, 5vw, 76px)/1.05 'DM Serif Display', Georgia, serif; }
+.event-detail-meta { color: #426b64; margin-bottom: 30px; }
+.event-detail-meta p { display: flex; align-items: center; gap: 12px; line-height: 1.5; }
+.event-detail-meta svg { color: #008b78; flex-shrink: 0; }
+.event-detail-description { margin: 36px 0; }
+.event-detail-description h2 { font-size: 28px; }
+.event-detail-description p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; color: #526e68; }
+.event-detail-prices { padding: 14px 0; color: #426b64; }
+.event-detail-image { width: 100%; max-height: 600px; object-fit: contain; background: #e8f5ed; border-radius: 5px; }
+@media (max-width: 700px) { .event-detail-grid { grid-template-columns: 1fr; gap: 32px; } .event-detail-image { grid-row: 1; max-height: 400px; } .event-row-image { width: 64px; height: 56px; } }
