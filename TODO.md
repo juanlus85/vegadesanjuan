@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: visualizar justificantes PDF
+
+- [ ] Ajustar la vista previa PDF de las reservas públicas para evitar la incompatibilidad de Chrome con CSP sandbox, manteniendo la autorización administrativa y las demás protecciones. Verificar la visualización tras desplegar; la descarga ya funciona según el usuario.
+
 ## Solicitud: nombre del titular de la transferencia
 
 - [x] Mostrar «ASOC DE VECINOS VEGA DE SAN JUAN» como titular del IBAN de la asociación en formularios, paneles y avisos; no asignarlo a Bizum ni a cuentas históricas desconocidas.

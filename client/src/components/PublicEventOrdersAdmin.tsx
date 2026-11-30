@@ -153,7 +153,7 @@ function OrdersView({ eventId, userId }: PublicEventOrdersAdminProps) {
   const controllers = useRef(new Set<AbortController>());
   const base = `/api/admin/events/${encodeURIComponent(String(eventId))}/public-orders`;
   // El GET directo de justificantes exige al servidor cotejar adminId con la
-  // sesión administrativa y aplicar CSP sandbox. El ID no es una credencial.
+  // sesión administrativa y aplicar los controles de seguridad. El ID no es una credencial.
   void locksVersion;
 
   useLayoutEffect(() => {

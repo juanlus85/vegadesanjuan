@@ -423,7 +423,12 @@ router.get('/admin/events/:eventId/public-orders/:orderId/proof', requireAdmin, 
     const ext = {'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[proof.mime_type]; if (!ext) throw missing();
     // Vista aislada opcional; por defecto descarga. Sin nombre suministrado por cliente.
     const inline = req.query.disposition === 'inline';
-    res.set('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'"); res.set('X-Frame-Options','DENY'); res.set('X-Content-Type-Options','nosniff');
+    // Chrome puede bloquear su visor de PDF con sandbox. La excepción se limita
+    // al PDF inline validado; imágenes y descargas conservan el sandbox.
+    const csp = inline && proof.mime_type === 'application/pdf'
+      ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      : "default-src 'none'; sandbox; frame-ancestors 'none'";
+    res.set('Content-Security-Policy', csp); res.set('X-Frame-Options','DENY'); res.set('X-Content-Type-Options','nosniff');
     res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="justificante.${ext}"`); res.type(proof.mime_type).send(data);
   } finally { if (file) await file.close().catch(() => {}); await dir.close().catch(() => {}); }
 }));

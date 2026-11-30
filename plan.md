@@ -21,6 +21,8 @@ Mostrar el nombre de la reserva como concepto tanto para transferencia como para
 
 Para el IBAN de la asociación, mostrar como titular bancario «ASOC DE VECINOS VEGA DE SAN JUAN» en formularios, paneles y avisos; no aplicarlo a Bizum ni a cuentas históricas desconocidas.
 
+En la vista previa administrativa de justificantes de reservas públicas, excluir únicamente los PDF inline de la directiva CSP sandbox para compatibilidad con Chrome. Mantener autorización, verificación del archivo y tipo, CSP restrictiva, protección contra encuadre y descargas e imágenes sin cambios. La excepción reduce el aislamiento del PDF y debe comprobarse en el destino.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública
