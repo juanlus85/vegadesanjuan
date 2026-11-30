@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: agradecimiento al terminar la reserva
+
+- [x] Al finalizar, mostrar «Gracias por su reserva. La reserva ha quedado registrada. Nos vemos en el evento» en lugar del diálogo y del mensaje anteriores, sin mostrar de nuevo el formulario de inmediato.
+
 ## Solicitud: texto del formulario de reserva
 
 - [x] Sustituir «No pagues antes de confirmar el estado de la reserva» por «En el siguiente paso podrás adjuntar el comprobante de la transferencia»; adaptar el texto al comprobante de Bizum cuando se seleccione ese método.

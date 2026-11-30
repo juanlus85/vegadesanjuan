@@ -67,6 +67,7 @@ export default function PublicCarteroReal() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [finished, setFinished] = useState(false);
   const statusGeneration = useRef(0);
   const operationInFlight = useRef(false);
 
@@ -210,12 +211,11 @@ export default function PublicCarteroReal() {
         {saved.proofMessage && <p role="status" className="cartero-note">{saved.proofMessage}</p>}
         <p className="cartero-small">El identificador secreto de recuperación permanece solo en el almacenamiento de sesión de esta pestaña. Al cerrarla puede perderse.</p>
         <button type="button" className="cartero-button cartero-button-secondary" disabled={busy || statusCheck !== 'verified'} onClick={() => {
-          if (!window.confirm('Se borrarán de esta pestaña los datos temporales y la clave de recuperación. La reserva no se cancela. ¿Continuar?')) return;
-          try { statusGeneration.current++; sessionStorage.removeItem(STORAGE_KEY); setSaved(null); setFields(blank); setFile(null); setError(''); setMessage('Los datos temporales de esta pestaña se han borrado. Tu reserva permanece registrada.'); }
+          try { statusGeneration.current++; sessionStorage.removeItem(STORAGE_KEY); setSaved(null); setFields(blank); setFile(null); setError(''); setMessage('Gracias por su reserva. La reserva ha quedado registrada. Nos vemos en el evento.'); setFinished(true); }
           catch { setError('No se han podido borrar los datos temporales de esta pestaña.'); }
         }}>Finalizar y borrar datos de esta pestaña</button>
       </section>}
-      {!saved && event && <form className="cartero-card cartero-form" onSubmit={onSubmit}>
+      {!finished && !saved && event && <form className="cartero-card cartero-form" onSubmit={onSubmit}>
         <h2>Datos de la solicitud</h2>
         <fieldset><legend>¿Declaras ser socio?</legend><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'yes'} onChange={() => set('declaredMember','yes')} /> Sí, lo declaro</label><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'no'} onChange={() => set('declaredMember','no')} /> No</label></fieldset>
         <div className="cartero-grid cartero-quantities">
