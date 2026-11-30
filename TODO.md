@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: aviso de comprobación en la reserva pública
+
+- [x] Indicar en letra pequeña: «La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.»
+
 ## Solicitud: método de pago preferente en la reserva pública
 
 - [x] Mostrar «Transferencia (Preferentemente)» premarcada cuando el evento la permita; conservar una elección explícita de Bizum y las solicitudes en recuperación. Si la transferencia no está permitida, no seleccionarla.

@@ -37,4 +37,5 @@
 .cartero-note { background: #f3f7f4; }
 .cartero-upload { border-top: 1px solid #dfe9e2; padding-top: 1.25rem; margin-top: 1.25rem; }
 .cartero-small { color: #53675e; font-size: .86rem; }
+.cartero-form fieldset .cartero-small { margin: .25rem 0 0; }
 @media (max-width: 560px) { .cartero-grid { grid-template-columns: 1fr; } .cartero-quantities { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .45rem; } .cartero-quantities--member { grid-template-columns: repeat(3, minmax(0,1fr)); } .cartero-quantities label { font-size: .8rem; } .cartero-quantities input { padding: .55rem !important; } }

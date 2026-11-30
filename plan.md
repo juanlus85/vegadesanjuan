@@ -5,6 +5,8 @@ Aplicación web responsive, en castellano y sin marcas de terceros, para la Asoc
 
 En la reserva pública del Cartero Real, preseleccionar «Transferencia (Preferentemente)» solo si está permitida, sin sobrescribir una elección existente ni modificar solicitudes recuperadas; Bizum seguirá disponible cuando el evento lo permita.
 
+Debajo de la declaración de socio, mostrar en letra pequeña: «La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.»
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

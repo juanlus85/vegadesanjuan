@@ -224,7 +224,12 @@ export default function PublicCarteroReal() {
       </section>}
       {!finished && !saved && event && <form className="cartero-card cartero-form" onSubmit={onSubmit}>
         <h2>Datos de la solicitud</h2>
-        <fieldset><legend>¿Declaras ser socio?</legend><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'yes'} onChange={() => set('declaredMember','yes')} /> Sí, lo declaro</label><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'no'} onChange={() => setFields(previous => ({ ...previous, declaredMember: 'no', guestQty: 0 }))} /> No</label></fieldset>
+        <fieldset>
+          <legend>¿Declaras ser socio?</legend>
+          <label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'yes'} onChange={() => set('declaredMember','yes')} /> Sí, lo declaro</label>
+          <label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'no'} onChange={() => setFields(previous => ({ ...previous, declaredMember: 'no', guestQty: 0 }))} /> No</label>
+          <p className="cartero-small">La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.</p>
+        </fieldset>
         <div className={`cartero-grid cartero-quantities${fields.declaredMember === 'yes' ? ' cartero-quantities--member' : ''}`}>
           <label>Adultos<input type="number" min="0" max="20" step="1" required value={fields.adultQty} onChange={e => set('adultQty', Number(e.target.value))} /></label>
           <label>Niños<input type="number" min="0" max="20" step="1" required value={fields.childQty} onChange={e => set('childQty', Number(e.target.value))} /></label>
