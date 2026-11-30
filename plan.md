@@ -15,6 +15,8 @@ En el resumen de la reserva, retirar el texto y el botón «Actualizar estado» 
 
 Retirar de la explicación de precios el texto sobre el carácter informativo de la declaración, sin cambiar la lógica de la reserva ni crear cuentas o familias.
 
+Retirar del formulario el mensaje sobre la clave de recuperación de la pestaña, manteniendo sin cambios el mecanismo de recuperación.
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

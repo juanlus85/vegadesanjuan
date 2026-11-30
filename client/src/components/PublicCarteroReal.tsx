@@ -251,7 +251,6 @@ export default function PublicCarteroReal() {
         {fields.paymentMethod === 'transfer' && <p>Destino previsto: <strong>{event.transferDestination}</strong>.{event.transferDestination === associationIban && <> Titular: <strong>Asociación de Vecinos Vega de San Juan</strong>.</>} En el siguiente paso podrás adjuntar el comprobante de la transferencia.</p>}
         {fields.paymentMethod === 'bizum' && <p>Destino previsto: <strong>{event.bizumDestination}</strong>. En el siguiente paso podrás adjuntar el comprobante de Bizum.</p>}
         <p className="cartero-small">La Asociación de Vecinos Vega de San Juan utiliza estos datos para gestionar la reserva, comprobar el pago y contactar contigo sobre el evento. Puedes solicitar información sobre el tratamiento o ejercer tus derechos escribiendo a la asociación.</p>
-        <p className="cartero-small">Los datos y la clave de recuperación se guardan temporalmente en esta pestaña para poder recuperar una respuesta perdida. No compartas la pestaña en dispositivos de uso común.</p>
         <button className="cartero-button" type="submit" disabled={busy}>{busy ? 'Registrando…' : 'Registrar solicitud'}</button>
       </form>}
     </div>
