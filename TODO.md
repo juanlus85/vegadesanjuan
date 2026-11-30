@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: simplificar la explicación de precios
+
+- [x] Quitar del formulario «La declaración es informativa: no verifica tu condición de socio ni crea una familia o cuenta», sin cambiar el funcionamiento de la reserva.
+
 ## Solicitud: simplificar el resumen de la reserva
 
 - [x] Retirar el texto sobre volver a consultar el estado y el botón «Actualizar estado» del resumen; mantener la consulta de estado al cargar la página y los avisos ante errores o reservas no pagables.
