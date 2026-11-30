@@ -107,7 +107,8 @@ export default function PublicCarteroReal() {
     return () => { controller.abort(); statusGeneration.current++; };
   }, []);
   const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields(previous => ({ ...previous, [key]: value }));
-  const estimated = (fields.adultQty + fields.childQty) * (fields.declaredMember === 'yes' ? 250 : 400) + fields.guestQty * 400;
+  const guestQty = fields.declaredMember === 'yes' ? fields.guestQty : 0;
+  const estimated = (fields.adultQty + fields.childQty) * (fields.declaredMember === 'yes' ? 250 : 400) + guestQty * 400;
 
   async function reserve(item: Saved) {
     if (operationInFlight.current) return;
@@ -147,14 +148,14 @@ export default function PublicCarteroReal() {
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy || operationInFlight.current || saved || !event) return;
-    const count = fields.adultQty + fields.childQty + fields.guestQty;
+    const count = fields.adultQty + fields.childQty + guestQty;
     if (!fields.declaredMember || !fields.paymentMethod || count < 1) { setError('Indica si declaras ser socio, al menos una persona y un método de pago.'); return; }
-    if (![fields.adultQty, fields.childQty, fields.guestQty].every(n => Number.isInteger(n) && n >= 0 && n <= 20) || count > 20) { setError('Puedes solicitar como máximo 20 entradas en total.'); return; }
+    if (![fields.adultQty, fields.childQty, guestQty].every(n => Number.isInteger(n) && n >= 0 && n <= 20) || count > 20) { setError('Puedes solicitar como máximo 20 entradas en total.'); return; }
     const destination = fields.paymentMethod === 'transfer' ? event.transferDestination : event.bizumDestination;
     if (!destination || (fields.paymentMethod === 'transfer' ? !event.transferAllowed : !event.bizumAllowed)) { setError('El destino no está disponible; actualiza el evento.'); return; }
     try {
       if (!window.isSecureContext || !crypto.randomUUID || !crypto.getRandomValues) throw new Error('Se necesita una conexión segura y un navegador compatible.');
-      const body: Payload = { ...fields, requestKey: crypto.randomUUID(), eventId: event.id, expectedStartsAt: event.startsAt,
+      const body: Payload = { ...fields, guestQty, requestKey: crypto.randomUUID(), eventId: event.id, expectedStartsAt: event.startsAt,
         expectedPaymentDestination: destination, declaredMember: fields.declaredMember === 'yes', paymentMethod: fields.paymentMethod };
       const item: Saved = { token: secret(), body, postAttempted: false };
       // Guardar antes de red; reserve marca el intento antes de llamar a fetch.
@@ -218,14 +219,13 @@ export default function PublicCarteroReal() {
       </section>}
       {!finished && !saved && event && <form className="cartero-card cartero-form" onSubmit={onSubmit}>
         <h2>Datos de la solicitud</h2>
-        <fieldset><legend>¿Declaras ser socio?</legend><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'yes'} onChange={() => set('declaredMember','yes')} /> Sí, lo declaro</label><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'no'} onChange={() => set('declaredMember','no')} /> No</label></fieldset>
-        <div className="cartero-grid cartero-quantities">
+        <fieldset><legend>¿Declaras ser socio?</legend><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'yes'} onChange={() => set('declaredMember','yes')} /> Sí, lo declaro</label><label className="cartero-radio"><input required type="radio" name="member" checked={fields.declaredMember === 'no'} onChange={() => setFields(previous => ({ ...previous, declaredMember: 'no', guestQty: 0 }))} /> No</label></fieldset>
+        <div className={`cartero-grid cartero-quantities${fields.declaredMember === 'yes' ? ' cartero-quantities--member' : ''}`}>
           <label>Adultos<input type="number" min="0" max="20" step="1" required value={fields.adultQty} onChange={e => set('adultQty', Number(e.target.value))} /></label>
           <label>Niños<input type="number" min="0" max="20" step="1" required value={fields.childQty} onChange={e => set('childQty', Number(e.target.value))} /></label>
-          <label>Invitados<input type="number" min="0" max="20" step="1" required value={fields.guestQty} onChange={e => set('guestQty', Number(e.target.value))} /></label>
+          {fields.declaredMember === 'yes' && <label>Invitados<input type="number" min="0" max="20" step="1" required value={fields.guestQty} onChange={e => set('guestQty', Number(e.target.value))} /></label>}
         </div>
-        <p>Máximo 20 entradas en total por solicitud y 5 reservas nuevas por IP y hora.</p>
-        <p className="cartero-total">Importe orientativo: <strong>{price(estimated)}</strong>. El servidor calculará el importe definitivo.</p>
+        <p className="cartero-total"><span>Importe provisional:</span> <strong>{price(estimated)}</strong></p>
         <div className="cartero-grid">
           <label>Nombre y apellidos<input required maxLength={160} autoComplete="name" value={fields.name} onChange={e => set('name',e.target.value)} /></label>
           <label>Correo electrónico<input required type="email" maxLength={254} autoComplete="email" value={fields.email} onChange={e => set('email',e.target.value)} /></label>

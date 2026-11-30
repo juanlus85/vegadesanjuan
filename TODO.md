@@ -1,5 +1,10 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: formulario de reserva del evento
+
+- [x] Si quien reserva no es socio, solicitar solo adultos y niños; mantener la opción de invitados para socios. No mostrar el aviso sobre el máximo de entradas y las reservas por IP, manteniendo los límites internos.
+- [x] Destacar el total con el texto «Importe provisional», sin incluir la explicación técnica sobre el cálculo del servidor.
+
 ## Solicitud: comunicación de las cuotas anuales
 
 - [ ] No mostrar a vecinos o socios que 2026 está exento. Mantener internamente el tratamiento real de 2026 y los datos históricos. Explicar que cada cuota anual desde 2027 es exigible a partir del 1 de enero de su año, sin modificar el funcionamiento de las suscripciones.

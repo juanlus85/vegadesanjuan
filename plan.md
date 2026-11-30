@@ -75,3 +75,7 @@ Administración podrá indicar un identificador opcional y único de hasta 60 ca
 ## Comunicación de las cuotas
 
 Se retirarán de los textos visibles las menciones a que 2026 está exento, sin modificar el estado contable interno ni los datos. La información para socios podrá indicar que cada cuota anual, desde 2027, se exige a partir del 1 de enero de su año; esto no modifica la renovación cada 12 meses de la suscripción voluntaria.
+
+## Reserva pública: presentación
+
+Al declarar que no se es socio, el formulario ofrece únicamente adultos y niños, a 4 € por persona; los invitados son una categoría para socios y su cantidad se descarta al cambiar a no socio. El total aparece destacado como «Importe provisional». Los límites de seguridad y la validación del servidor permanecen activos y se conserva la recuperación de solicitudes existentes.
