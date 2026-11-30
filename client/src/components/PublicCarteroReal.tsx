@@ -238,8 +238,8 @@ export default function PublicCarteroReal() {
         </div>
         <label>Comentarios (opcional)<textarea rows={4} maxLength={4000} value={fields.comments} onChange={e => set('comments',e.target.value)} /></label>
         <fieldset><legend>Método de pago</legend>{event.transferAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'transfer'} onChange={() => set('paymentMethod','transfer')} /> Transferencia</label>}{event.bizumAllowed && <label className="cartero-radio"><input type="radio" required name="payment" checked={fields.paymentMethod === 'bizum'} onChange={() => set('paymentMethod','bizum')} /> Bizum del evento</label>}</fieldset>
-        {fields.paymentMethod === 'transfer' && <p>Destino previsto: <strong>{event.transferDestination}</strong>. No pagues antes de confirmar el estado de la reserva.</p>}
-        {fields.paymentMethod === 'bizum' && <p>Destino previsto: <strong>{event.bizumDestination}</strong>. No pagues antes de confirmar el estado de la reserva.</p>}
+        {fields.paymentMethod === 'transfer' && <p>Destino previsto: <strong>{event.transferDestination}</strong>. En el siguiente paso podrás adjuntar el comprobante de la transferencia.</p>}
+        {fields.paymentMethod === 'bizum' && <p>Destino previsto: <strong>{event.bizumDestination}</strong>. En el siguiente paso podrás adjuntar el comprobante de Bizum.</p>}
         <p className="cartero-small">La Asociación de Vecinos Vega de San Juan utiliza estos datos para gestionar la reserva, comprobar el pago y contactar contigo sobre el evento. Puedes solicitar información sobre el tratamiento o ejercer tus derechos escribiendo a la asociación.</p>
         <p className="cartero-small">Los datos y la clave de recuperación se guardan temporalmente en esta pestaña para poder recuperar una respuesta perdida. No compartas la pestaña en dispositivos de uso común.</p>
         <button className="cartero-button" type="submit" disabled={busy}>{busy ? 'Registrando…' : 'Registrar solicitud'}</button>

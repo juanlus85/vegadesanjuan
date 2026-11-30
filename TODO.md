@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: texto del formulario de reserva
+
+- [x] Sustituir «No pagues antes de confirmar el estado de la reserva» por «En el siguiente paso podrás adjuntar el comprobante de la transferencia»; adaptar el texto al comprobante de Bizum cuando se seleccione ese método.
+
 ## Solicitud: imágenes y fichas públicas de eventos
 
 - [x] Administración puede añadir una imagen opcional al crear o editar un evento, sustituirla o eliminarla; el archivo anterior se elimina físicamente. Los borradores y los justificantes privados no se exponen.
