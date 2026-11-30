@@ -9,6 +9,8 @@ Debajo de la declaración de socio, mostrar en letra pequeña: «La asociación 
 
 En la ficha pública del evento, llamar «Precio Asociado» al precio de socio, sin modificar su cálculo.
 
+En el formulario público, si se declara ser socio, identificar los campos como «Adultos Socios» y «Niños Socios»; para no socios conservar «Adultos» y «Niños».
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

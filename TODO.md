@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: identificar las entradas de socios
+
+- [x] Al declarar que es socio, mostrar «Adultos Socios» y «Niños Socios»; para no socios mantener «Adultos» y «Niños», sin cambiar los cálculos.
+
 ## Solicitud: precio de asociado en el evento
 
 - [x] En la ficha pública del evento, sustituir «Precio familiar» por «Precio Asociado», sin cambiar el importe.

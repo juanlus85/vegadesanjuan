@@ -231,8 +231,8 @@ export default function PublicCarteroReal() {
           <p className="cartero-small">La asociación comprobará si la información facilitada es correcta antes de la entrega de los tickets.</p>
         </fieldset>
         <div className={`cartero-grid cartero-quantities${fields.declaredMember === 'yes' ? ' cartero-quantities--member' : ''}`}>
-          <label>Adultos<input type="number" min="0" max="20" step="1" required value={fields.adultQty} onChange={e => set('adultQty', Number(e.target.value))} /></label>
-          <label>Niños<input type="number" min="0" max="20" step="1" required value={fields.childQty} onChange={e => set('childQty', Number(e.target.value))} /></label>
+          <label>{fields.declaredMember === 'yes' ? 'Adultos Socios' : 'Adultos'}<input type="number" min="0" max="20" step="1" required value={fields.adultQty} onChange={e => set('adultQty', Number(e.target.value))} /></label>
+          <label>{fields.declaredMember === 'yes' ? 'Niños Socios' : 'Niños'}<input type="number" min="0" max="20" step="1" required value={fields.childQty} onChange={e => set('childQty', Number(e.target.value))} /></label>
           {fields.declaredMember === 'yes' && <label>Invitados<input type="number" min="0" max="20" step="1" required value={fields.guestQty} onChange={e => set('guestQty', Number(e.target.value))} /></label>}
         </div>
         <p className="cartero-total"><span>Importe provisional:</span> <strong>{price(estimated)}</strong></p>
