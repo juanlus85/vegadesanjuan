@@ -17,6 +17,8 @@ Retirar de la explicación de precios el texto sobre el carácter informativo de
 
 Retirar del formulario el mensaje sobre la clave de recuperación de la pestaña, manteniendo sin cambios el mecanismo de recuperación.
 
+Mostrar el nombre de la reserva como concepto tanto para transferencia como para Bizum, antes y después de registrar la solicitud; si el nombre todavía no está disponible, indicar «Nombre de la reserva».
+
 La sección final «Cambio solicitado: reservas manuales y Cartero Real público» sustituye las decisiones anteriores sobre tarjeta durante el alta y en nuevos pagos de eventos. El circuito anual del panel y las operaciones de tarjeta ya iniciadas permanecen separados.
 
 ### Web pública

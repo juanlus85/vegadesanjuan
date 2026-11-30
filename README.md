@@ -1,6 +1,6 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.13**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.14**; la versión y la fecha de compilación se muestran en el panel.
 
 La reserva pública del Cartero Real premarca «Transferencia (Preferentemente)» cuando el evento la admite; Bizum sigue disponible si está habilitado.
 

@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: concepto para el pago de la reserva
+
+- [x] Mostrar como concepto el nombre de la reserva para transferencia y Bizum, tanto en el formulario como en las instrucciones posteriores; si aún no se ha indicado el nombre, mostrar «Nombre de la reserva».
+
 ## Solicitud: retirar el texto sobre la clave de recuperación
 
 - [x] Quitar del formulario el mensaje sobre los datos y la clave guardados en la pestaña, manteniendo la recuperación de solicitudes.
