@@ -326,7 +326,7 @@ function OrderCard({ order, proofUrl, busy, locked, storageUnavailable, reviewab
   const [formError, setFormError] = useState('');
   const total = order.adult_qty + order.child_qty + order.guest_qty;
   const allowed = !busy && !locked;
-  const destination = order.payment_method === 'transfer' ? `Cuenta indicada en esta versión del panel: ${TRANSFER_ACCOUNT}. Confirma el destino real del pedido.` : order.payment_method === 'bizum' ? (order.bizum_destination?.trim() ? `Destino registrado: ${order.bizum_destination}` : 'Destino Bizum del pedido no disponible en este listado; compruébalo por otra vía fiable.') : 'Destino no disponible; requiere revisión.';
+  const destination = order.payment_method === 'transfer' ? `Cuenta indicada en esta versión del panel: ${TRANSFER_ACCOUNT}. Titular: Asociación de Vecinos Vega de San Juan. Confirma el destino real del pedido.` : order.payment_method === 'bizum' ? (order.bizum_destination?.trim() ? `Destino registrado: ${order.bizum_destination}` : 'Destino Bizum del pedido no disponible en este listado; compruébalo por otra vía fiable.') : 'Destino no disponible; requiere revisión.';
   const submit = (event: FormEvent, action: 'confirm' | 'cancel') => {
     event.preventDefault(); setFormError('');
     if (!allowed) return;

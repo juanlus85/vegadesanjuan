@@ -497,6 +497,7 @@ function MemberOrders({ identity, events, revision, onSessionError }: { identity
       return <div key={order.id} className="pv-payment-choice"><strong>Pedido #{order.id} · {order.status === 'paid' ? 'Pago verificado' : order.status === 'pending' ? 'Pendiente de verificación' : statusText(order.status)}</strong>
         <p>{title} · {order.adultQty} adultos familiares, {order.childQty} niños familiares, {order.guestQty} invitados · {money(order.amountCents)}</p>
         <p>Método registrado: {order.paymentMethod === 'transfer' ? 'Transferencia' : order.paymentMethod === 'bizum' ? 'Bizum' : 'No consta'}. Destino registrado en el pedido: {order.paymentDestination?.trim() ? order.paymentDestination : 'No consta; consulta con administración'}.</p>
+        {order.paymentMethod === 'transfer' && order.paymentDestination === TRANSFER_DESTINATION && <p>Titular: Asociación de Vecinos Vega de San Juan.</p>}
         {order.status === 'pending' && <p>Concepto: pedido #{order.id}, {title} y nombre del titular o dirección. Importe: {money(order.amountCents)}. Comprueba los datos registrados del pedido; administración debe verificar el ingreso.</p>}
         <ProofUpload key={`${identity.userId}:${identity.familyId}:${order.id}`} targetType="ticket_order" targetId={order.id} identity={identity} canUpload={order.status === 'pending'} onSessionError={onSessionError} />
       </div>;

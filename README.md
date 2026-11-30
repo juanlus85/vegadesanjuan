@@ -1,6 +1,6 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.1**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.2**; la versión y la fecha de compilación se muestran en el panel.
 
 > **Estado y límites.** La v1.4.0 se desplegó en el VPS el 29/11/2026. La v1.5.0 añade imágenes y fichas de eventos; su presencia en el repositorio no demuestra despliegue ni funcionamiento en producción. El usuario pidió no realizar más pruebas ni cobros de prueba. El webhook live de eventos se conserva, pero su entrega real no se ha verificado. Las sesiones, enlaces y suscripciones anteriores no se han cancelado. Los Buy Buttons anuales son independientes y sus condiciones reales siguen sin verificar.
 

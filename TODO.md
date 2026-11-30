@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: titular de la cuenta
+
+- [x] Cuando se muestre el IBAN de la asociación, indicar también «Titular: Asociación de Vecinos Vega de San Juan», sin atribuirle destinos de Bizum o cuentas históricas desconocidas.
+
 ## Solicitud: agradecimiento al terminar la reserva
 
 - [x] Al finalizar, mostrar «Gracias por su reserva. La reserva ha quedado registrada. Nos vemos en el evento» en lugar del diálogo y del mensaje anteriores, sin mostrar de nuevo el formulario de inmediato.
