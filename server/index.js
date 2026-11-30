@@ -191,7 +191,7 @@ app.use((error, _req, res, _next) => {
 
 app.use(express.static(dist, { index: false, fallthrough: true, maxAge: '1h' }));
 const pageMeta = {
-  '/': ['Vega de San Juan | Asociación de Vecinos', 'Asociación de Vecinos Vega de San Juan, en San Juan de Aznalfarache. Un barrio que nos une.'],
+  '/': ['Asociación de Vecinos Vega de San Juan', 'Asociación de Vecinos Vega de San Juan, en San Juan de Aznalfarache. Un barrio que nos une.'],
   '/asociacion': ['La asociación | Vega de San Juan', 'Conoce los objetivos, el ámbito y las actividades de la Asociación de Vecinos Vega de San Juan.'],
   '/contacto': ['Contacto | Vega de San Juan', 'Contacta con la Asociación de Vecinos Vega de San Juan.'],
   '/alta': ['Hazte socio | Vega de San Juan', 'Forma parte de la asociación. La cuota anual es de 20 € por vivienda.'],

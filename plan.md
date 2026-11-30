@@ -83,3 +83,7 @@ Al declarar que no se es socio, el formulario ofrece únicamente adultos y niño
 ## Ubicación en Google Maps
 
 Cada evento puede guardar un enlace opcional y seguro a Google Maps, editado desde administración y visible bajo el lugar en la ficha pública. El enlace se conserva en MySQL junto al evento usando una clave reservada de settings y sin nuevas migraciones; la edición es transaccional y el enlace se abre en otra pestaña.
+
+## Vista previa al compartir
+
+Los metadatos de Open Graph y Twitter del HTML inicial identifican la web como «Asociación de Vecinos Vega de San Juan», para que los servicios de mensajería puedan leer el título sin ejecutar JavaScript.

@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: título al compartir la web
+
+- [x] Mostrar «Asociación de Vecinos Vega de San Juan» como título de la vista previa al compartir enlaces, incluido WhatsApp.
+
 ## Solicitud: enlace de Google Maps en eventos
 
 - [x] Permitir introducir o borrar un enlace opcional de Google Maps al crear o editar cada evento y mostrarlo debajo del lugar en la ficha pública, sin exponer eventos no publicados.

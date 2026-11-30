@@ -61,7 +61,7 @@ function RouteEffects() {
   const { pathname, hash } = useLocation();
   useEffect(() => {
     const titles: Record<string, string> = {
-      '/': 'Vega de San Juan | Asociación de Vecinos',
+      '/': 'Asociación de Vecinos Vega de San Juan',
       '/asociacion': 'Nuestra asociación | Vega de San Juan',
       '/contacto': 'Contacto | Vega de San Juan',
       '/alta': 'Hazte socio | Vega de San Juan',
