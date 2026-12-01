@@ -1,5 +1,9 @@
 # Vega de San Juan — plan de implementación
 
+## Dirección en el CSV de reservas
+
+El CSV exportará la dirección completa y, para pedidos públicos, urbanización, calle, número, bloque, piso y letra en columnas independientes. El domicilio familiar se conservará como texto completo si no está desglosado, sin inventar sus campos. Se mantiene la protección contra fórmulas y el aviso sobre datos personales.
+
 ## Dirección y entrega en la tabla
 
 La tabla mostrará urbanización, calle y número disponibles; los pedidos familiares mostrarán el domicilio registrado de la familia. Permitirá marcar entregas y corregir una marca errónea, con confirmación y las mismas reglas de pago, permisos y auditoría. La dirección de las reservas públicas podrá corregirse en su ficha, sin alterar cantidades ni importes.

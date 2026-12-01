@@ -24,6 +24,7 @@ type Row = {
   phone: string | null;
   email: string | null;
   address: string | null;
+  addressParts: { urbanization: string; street: string; number: string; block: string; floor: string; letter: string } | null;
   deliveryTrackingReady: boolean;
   condition: 'account' | 'declared-member' | 'declared-nonmember';
   status: Status;
@@ -154,7 +155,9 @@ function parsePublic(data: unknown, eventId: number): Row[] {
     const categoryQty = add(adult, child);
     return {
       id, origin: 'public', name: row.full_name.trim() || 'Nombre no indicado', phone: row.phone.trim() || null, email: row.email.trim() || null,
-      address: publicAddress(row), deliveryTrackingReady: delivered !== null,
+      address: publicAddress(row),
+      addressParts: { urbanization: optionalText(row.urbanization)?.trim() || '', street: optionalText(row.street)?.trim() || '', number: optionalText(row.street_number)?.trim() || '', block: optionalText(row.block)?.trim() || '', floor: optionalText(row.floor)?.trim() || '', letter: optionalText(row.letter)?.trim() || '' },
+      deliveryTrackingReady: delivered !== null,
       condition: member ? 'declared-member' : 'declared-nonmember', status,
       occupies: status === 'pending' || status === 'paid' || status === 'needs_review',
       memberQty: categoryQty, adultQty: adult, childQty: child, guestQty: guest,
@@ -197,7 +200,7 @@ function parseMembers(data: unknown, eventId: number): Row[] {
       row.orderMethod === 'manual' ? row.paymentMethod === 'transfer' ? 'Transferencia' : row.paymentMethod === 'bizum' ? 'Bizum' : 'Manual (método desconocido)' : 'No disponible';
     return {
       id, origin: 'member', name: name?.trim() || `Familia #${familyId}`, phone: phone?.trim() || null, email: null,
-      address: address?.trim() || null, deliveryTrackingReady: tracking === true && row.cardAttemptTrackingAvailable === true && mismatch === false,
+      address: address?.trim() || null, addressParts: null, deliveryTrackingReady: tracking === true && row.cardAttemptTrackingAvailable === true && mismatch === false,
       condition: 'account', status, occupies,
       memberQty: members, adultQty: coherent ? adult : null, childQty: coherent ? child : null,
       guestQty: guest, totalQty: add(members, guest), amountCents: amount, delivery, proof: null, method,
@@ -277,11 +280,13 @@ function csvCell(value: string | number): string {
 }
 function createCsv(rows: Row[]): string {
   const data: (string | number)[][] = [[
-    'Origen', 'ID pedido', 'Nombre', 'Condición', 'Cantidad de la condición', 'Adultos', 'Niños',
+    'Origen', 'ID pedido', 'Nombre', 'Dirección completa', 'Urbanización', 'Calle', 'Número', 'Bloque', 'Piso', 'Letra', 'Condición', 'Cantidad de la condición', 'Adultos', 'Niños',
     'Entradas sin desglose adulto/niño', 'Revisión del desglose', 'Invitados', 'Total entradas', 'Importe EUR', 'Estado', 'Ocupa', 'Entrega', 'Comprobante público', 'Método de pago',
   ]];
   for (const row of rows) data.push([
-    row.origin === 'member' ? 'Familiar' : 'Público', row.id, row.name, conditionLabels[row.condition], row.memberQty,
+    row.origin === 'member' ? 'Familiar' : 'Público', row.id, row.name, row.address || '',
+    row.addressParts?.urbanization || '', row.addressParts?.street || '', row.addressParts?.number || '', row.addressParts?.block || '', row.addressParts?.floor || '', row.addressParts?.letter || '',
+    conditionLabels[row.condition], row.memberQty,
     row.adultQty === null ? 'Desconocido' : row.adultQty, row.childQty === null ? 'Desconocido' : row.childQty,
     row.adultQty === null || row.childQty === null ? row.memberQty : 0, row.breakdownReview ? 'Datos contradictorios: revisar' : '', row.guestQty, row.totalQty,
     `${Math.floor(row.amountCents / 100)}.${String(row.amountCents % 100).padStart(2, '0')}`,
@@ -551,7 +556,7 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
         <label>Entrega<select value={delivery} onChange={event => setDelivery(event.target.value)}><option value="all">Todas</option><option value="delivered">Marcada como entregada</option><option value="unmarked">Sin marcar como entregada</option><option value="unknown">Sin registro o no disponible</option><option value="no-record">Sin registro histórico</option><option value="unavailable">No disponible</option></select></label>
       </div>
       <div className="pv-reservations__list-head"><p className="pv-note" role="status">{filtered.length} de {result?.rows.length} pedidos coinciden con los filtros, incluidos los no vigentes.</p><button type="button" className="pv-btn pv-btn--secondary" onClick={() => void download()} disabled={exporting || !filtered.length}>{exporting ? 'Comprobando sesión…' : 'Exportar todos los resultados filtrados a CSV'}</button></div>
-      <p className="pv-note">El CSV contiene nombres y otros datos de los pedidos: restringe su acceso y conservación. No incluye direcciones, correos, teléfonos ni referencias bancarias.</p>
+      <p className="pv-note">El CSV incluye nombres y direcciones: restringe su acceso y conservación. Los domicilios familiares se exportan como texto completo cuando no hay desglose. No incluye correos, teléfonos ni referencias bancarias.</p>
       {exportError && <div className="pv-notice pv-notice--error" role="alert">{exportError}</div>}
       {filtered.length === 0 ? <div className="pv-empty"><strong>No hay pedidos para estos filtros.</strong><p>Prueba otros filtros o actualiza la información.</p></div> : <div className="pv-reservations__scroll" tabIndex={0} role="region" aria-label="Tabla de pedidos; desplázate horizontalmente para ver todas las columnas">
         <table className="pv-reservations__table"><caption>Todos los pedidos filtrados del evento</caption><thead><tr><th scope="col">Origen e ID</th><th scope="col">Nombre</th><th scope="col">Contacto</th><th scope="col">Dirección</th><th scope="col">Condición y cantidad</th><th scope="col">Adultos / niños</th><th scope="col">Invitados</th><th scope="col">Total</th><th scope="col">Importe</th><th scope="col">Estado</th><th scope="col">Entrega</th><th scope="col">Comprobante público</th><th scope="col">Pago</th><th scope="col">Acción</th></tr></thead><tbody>{filtered.map(row => <tr key={`${row.origin}:${row.id}`}>

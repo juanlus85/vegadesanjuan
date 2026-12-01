@@ -1,5 +1,9 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: dirección en el CSV
+
+- [x] El CSV de reservas incluye la dirección (urbanización, calle, número, bloque, piso y letra) cuando conste; conserva el domicilio familiar completo aunque no esté desglosado.
+
 ## Solicitud: dirección y entrega en la tabla
 
 - [x] Mostrar la dirección indicada (urbanización, calle y número) en la tabla de reservas.
