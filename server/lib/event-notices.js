@@ -30,8 +30,8 @@ function bodyFor(order, family, contact, comments, kind, extra) {
   const familyData = `\n\nDatos familiares en el momento del aviso:\nNombre: ${safeLine(contact?.name || 'No consta')}\nCorreo: ${safeLine(contact?.email || 'No consta')}\nTeléfono: ${safeLine(family.phone || 'No consta')}\nDirección completa: ${safeLine(family.address || 'No consta')}` +
     (comments ? `\nComentarios: ${String(comments).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 2000)}` : '');
   const eventDate = / 00:00:00$/.test(String(order.starts_at)) ? String(order.starts_at).slice(0, 10) : order.starts_at;
-  return `Evento: ${safeLine(order.title)}\nFecha: ${safeLine(eventDate)}\nLugar: ${safeLine(order.location || 'Por confirmar')}\nPedido nº: ${order.id}\n${state}\nSocios: ${order.member_qty}\nInvitados: ${order.guest_qty}\nImporte: ${(Number(order.amount_cents) / 100).toFixed(2)} EUR${payment}${familyData}` +
-    (extra ? `\n\nMensaje adicional de administración (no modifica el estado indicado):\n${extra}` : '');
+  return (extra ? `Mensaje adicional de administración (no modifica el estado indicado):\n${extra}\n\n` : '') +
+    `${state}\n\nEvento: ${safeLine(order.title)}\nFecha: ${safeLine(eventDate)}\nLugar: ${safeLine(order.location || 'Por confirmar')}\nPedido nº: ${order.id}\nSocios: ${order.member_qty}\nInvitados: ${order.guest_qty}\nImporte: ${(Number(order.amount_cents) / 100).toFixed(2)} EUR${payment}${familyData}`;
 }
 
 async function accountFor(conn, id, familyId) {

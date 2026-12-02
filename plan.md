@@ -1,5 +1,13 @@
 # Vega de San Juan — plan de implementación
 
+## Orden de los correos de reserva
+
+Los correos de reserva y confirmación conservarán sus textos, datos y destinatarios actuales, pero presentarán primero el mensaje y al final la información de la reserva, para reservas públicas y familiares.
+
+## Detalle de reservas accesible
+
+El detalle de cada reserva se abrirá en un diálogo superpuesto con desplazamiento propio y cierre accesible, tanto en ordenador como en móvil. Al cerrarlo se volverá a la tabla sin desplazarse al final ni perder los filtros, manteniendo las comprobaciones de pago, entrega y justificantes.
+
 ## Dirección en el CSV de reservas
 
 El CSV exportará la dirección completa y, para pedidos públicos, urbanización, calle, número, bloque, piso y letra en columnas independientes. El domicilio familiar se conservará como texto completo si no está desglosado, sin inventar sus campos. Se mantiene la protección contra fórmulas y el aviso sobre datos personales.

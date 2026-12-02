@@ -5,6 +5,7 @@ import './EventReservationsOverview.css';
 export type EventReservationsOverviewProps = {
   eventId: number;
   userId: number;
+  refreshToken: number;
   memberOrders: Record<string, any>[];
   memberBusy: boolean;
   memberUncertain: Record<string, boolean>;
@@ -303,7 +304,7 @@ export default function EventReservationsOverview(props: EventReservationsOvervi
   return <Overview key={`${props.eventId}:${props.userId}`} {...props} />;
 }
 
-function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, onPublicBusyChange, onPublicUpdated, onMemberDelivery, onOpenPublic, onOpenMember }: EventReservationsOverviewProps) {
+function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, memberUncertain, onPublicBusyChange, onPublicUpdated, onMemberDelivery, onOpenPublic, onOpenMember }: EventReservationsOverviewProps) {
   const [foreground, setForeground] = useState(visiblePage);
   const [revision, setRevision] = useState(0);
   const [publicRows, setPublicRows] = useState<Row[] | null>(null);
@@ -328,7 +329,7 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
   const publicBusyRef = useRef(false);
   const viewRef = useRef<unknown>(null);
   // Comprobar tras el await de exportación que los filtros y las fuentes no cambiaron.
-  const viewIdentity = useMemo(() => ({}), [publicRows, memberOrders, query, condition, status, delivery]);
+  const viewIdentity = useMemo(() => ({}), [publicRows, memberOrders, query, condition, status, delivery, loading]);
   viewRef.current = viewIdentity;
 
   useLayoutEffect(() => {
@@ -375,7 +376,9 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
     const timer = window.setTimeout(() => controller.abort(), 30000);
     let current = true;
     const owned = () => current && alive.current && active.current && generation.current === started;
-    setPublicRows(null); setLoading(true); setError(''); setExportError('');
+    // Mantener el espacio y la posición de la tabla durante una actualización desde la ficha;
+    // se oculta hasta confirmar los datos nuevos, sin permitir acciones con información antigua.
+    setLoading(true); setError(''); setExportError('');
     (async () => {
       try {
         await assertAdminSession(userId, controller.signal);
@@ -399,17 +402,17 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
       }
     })();
     return () => { current = false; window.clearTimeout(timer); controller.abort(); controllers.current.delete(controller); };
-  }, [eventId, userId, foreground, revision, accessBlocked]);
+  }, [eventId, userId, foreground, revision, accessBlocked, refreshToken]);
 
   const result = useMemo(() => {
-    if (!foreground || loading || publicRows === null) return null;
+    if (!foreground || publicRows === null) return null;
     try {
       const rows = [...parseMembers(memberOrders, eventId), ...publicRows];
       return { rows, summary: summarize(rows), invalid: false };
     } catch {
       return { rows: [] as Row[], summary: null, invalid: true };
     }
-  }, [memberOrders, eventId, publicRows, foreground, loading]);
+  }, [memberOrders, eventId, publicRows, foreground]);
   const filtered = useMemo(() => {
     if (!result || result.invalid) return [];
     const needle = query.trim().toLocaleLowerCase('es');
@@ -484,7 +487,7 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
     setRevision(value => value + 1);
   };
   const download = async () => {
-    if (exportingRef.current || !result || result.invalid || !publicRows || !active.current || !visiblePage()) return;
+    if (exportingRef.current || loading || !result || result.invalid || !publicRows || !active.current || !visiblePage()) return;
     exportingRef.current = true; setExporting(true); setExportError('');
     const controller = new AbortController(), started = generation.current, identity = viewIdentity;
     controllers.current.add(controller);
@@ -530,7 +533,7 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
     {foreground && error && <div className="pv-notice pv-notice--error" role="alert">{error}</div>}
     {foreground && actionMessage && <div className={`pv-notice pv-notice--${actionMessage.kind}`} role={actionMessage.kind === 'error' ? 'alert' : 'status'}>{actionMessage.text}{actionMessage.reviewId && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!!publicBusy || memberBusy} onClick={() => onOpenPublic(actionMessage.reviewId!)}>Ver detalles para revisión segura</button>}</div>}
     {foreground && !loading && result?.invalid && <div className="pv-notice pv-notice--error" role="alert">La lista familiar está incompleta o contiene datos no válidos. No se muestra ningún resultado parcial; actualiza la lista de asistentes y vuelve a intentarlo.</div>}
-    {foreground && !loading && summary && <>
+    {foreground && summary && <div style={{ visibility: loading ? 'hidden' : 'visible' }} aria-hidden={loading || undefined}>
       <div className="pv-reservations__metrics" aria-label="Totales de reservas vigentes">
         <div><span>Reservas vigentes</span><strong>{summary.orders}</strong></div>
         <div><span>Reservas de socios</span><strong>{add(summary.accountOrders, summary.declaredMemberOrders)}</strong><small>{summary.accountOrders} con cuenta + {summary.declaredMemberOrders} declaradas sin verificar</small></div>
@@ -574,6 +577,6 @@ function Overview({ eventId, userId, memberOrders, memberBusy, memberUncertain, 
         </tr>)}</tbody></table>
       </div>}
       <p className="pv-note">Un comprobante disponible no acredita el ingreso. El estado de entrega sin registro o no disponible no significa que las entradas no se hayan entregado.</p>
-    </>}
+    </div>}
   </section>;
 }

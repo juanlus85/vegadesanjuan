@@ -1,5 +1,13 @@
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
+## Solicitud: ordenar los correos de reservas
+
+- [x] En los correos de reserva públicos y familiares, pendientes y confirmados, mostrar primero el texto del mensaje y al final la información de la reserva, manteniendo exactamente el contenido existente.
+
+## Solicitud: abrir cómodamente los detalles de una reserva
+
+- [x] Abrir las opciones y justificantes de cada reserva en una ventana emergente adaptable y desplazable, sin enviar al final de la tabla; al cerrar, conservar el contexto de navegación y los controles de pago y entrega.
+
 ## Solicitud: dirección en el CSV
 
 - [x] El CSV de reservas incluye la dirección (urbanización, calle, número, bloque, piso y letra) cuando conste; conserva el domicilio familiar completo aunque no esté desglosado.

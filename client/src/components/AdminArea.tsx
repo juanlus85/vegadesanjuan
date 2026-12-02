@@ -410,10 +410,11 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   const [selectedOrder, setSelectedOrder] = useState<{ source: 'public' | 'member'; id: string } | null>(null);
   const [overviewRevision, setOverviewRevision] = useState(0);
   const [publicDetailRevision, setPublicDetailRevision] = useState(0);
-  const detailRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLDialogElement>(null);
+  const detailCloseRef = useRef<HTMLButtonElement>(null);
+  const detailOriginRef = useRef<HTMLElement | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   useEffect(() => { sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, []);
-  useEffect(() => { if (selectedOrder) detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [selectedOrder]);
   const [proofs, setProofs] = useState<Entity[] | null>(null); const [proofError, setProofError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, OrderDraft>>({});
   const [action, setAction] = useState<Record<string, 'verify' | 'cancel' | undefined>>({});
@@ -422,7 +423,34 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   const [reviewable, setReviewable] = useState<Record<string, boolean>>({});
   const [deliveryUncertain, setDeliveryUncertain] = useState<Record<string, boolean>>({});
   const [publicBusy, setPublicBusy] = useState(false);
+  const [publicDetailBusy, setPublicDetailBusy] = useState(false);
   const inFlight = useRef(false); const alive = useRef(true); const proofGeneration = useRef(0);
+  useLayoutEffect(() => {
+    if (!selectedOrder || !detailRef.current) return;
+    const dialog = detailRef.current;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialog.showModal();
+    detailCloseRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (dialog.open) dialog.close();
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [selectedOrder]);
+  const closeDetail = () => {
+    if (publicBusy || publicDetailBusy || sending || loading) return;
+    detailRef.current?.close();
+    if (!detailOriginRef.current?.isConnected || document.activeElement !== detailOriginRef.current) {
+      const table = sectionRef.current?.querySelector<HTMLElement>('.pv-reservations__scroll');
+      const fallback = table && getComputedStyle(table).visibility !== 'hidden' ? table : sectionRef.current?.querySelector<HTMLElement>('#attendees-title');
+      fallback?.focus({ preventScroll: true });
+    }
+    setSelectedOrder(null);
+  };
+  const openDetail = (source: 'public' | 'member', id: string) => {
+    detailOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelectedOrder({ source, id });
+  };
   useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; proofGeneration.current++; }; }, []);
   useEffect(() => { const update = () => setLocksVersion(v => v + 1); window.addEventListener('storage', update); return () => window.removeEventListener('storage', update); }, []);
   const loadProofs = useCallback(async () => {
@@ -536,19 +564,22 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
   // Incluye la dependencia para que los cambios del almacenamiento reflejen el bloqueo al renderizar.
   void locksVersion;
   return <section ref={sectionRef} className="pv-card pv-section-gap" aria-labelledby="attendees-title">
-    <div className="pv-card-head"><div><div className="pv-overline">EVENTOS · RESERVAS</div><h2 id="attendees-title">{event.title}</h2></div><button type="button" className="pv-icon-button" disabled={publicBusy || !!sending || loading} onClick={onClose} aria-label="Cerrar reservas"><X size={19} /></button></div>
+    <div className="pv-card-head"><div><div className="pv-overline">EVENTOS · RESERVAS</div><h2 id="attendees-title" tabIndex={-1}>{event.title}</h2></div><button type="button" className="pv-icon-button" disabled={publicBusy || !!sending || loading} onClick={onClose} aria-label="Cerrar reservas"><X size={19} /></button></div>
     <Notice>Un justificante no confirma un pago. Comprueba el ingreso en el extracto bancario y concilia usando el ID del pedido.</Notice>
     {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
     <div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={loading || !!sending || publicBusy} onClick={() => void refresh()}>{loading ? 'Actualizando…' : 'Actualizar asistentes y pedidos'}</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!sending || publicBusy} onClick={() => void loadProofs()}>Actualizar justificantes</button></div>
     {proofError && <Notice kind="error">{proofError}</Notice>}
     {proofs === null && !proofError && <p className="pv-note" role="status">Consultando justificantes…</p>}
-    {positiveSafeId(event.id) && <EventReservationsOverview key={`${event.id}:${userId}:${overviewRevision}`} eventId={Number(event.id)} userId={userId} memberOrders={orders}
+    {positiveSafeId(event.id) && <EventReservationsOverview key={`${event.id}:${userId}`} eventId={Number(event.id)} userId={userId} refreshToken={overviewRevision} memberOrders={orders}
       memberBusy={loading || !!sending} memberUncertain={deliveryUncertain} onPublicBusyChange={setPublicBusy} onPublicUpdated={() => setPublicDetailRevision(v => v + 1)}
       onMemberDelivery={(id, delivered) => { const order = orders.find(item => String(item.id) === id); if (order) void deliver(order, delivered); }}
-      onOpenPublic={id => setSelectedOrder({ source: 'public', id })} onOpenMember={id => setSelectedOrder({ source: 'member', id })} />}
-    {selectedOrder && <div ref={detailRef} style={{ marginTop: 24, minWidth: 0 }}>
-      <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={publicBusy || !!sending || loading} onClick={() => { setSelectedOrder(null); setOverviewRevision(v => v + 1); }}>Cerrar detalle y actualizar resumen</button></div>
-      {selectedOrder.source === 'public' ? <fieldset disabled={publicBusy || !!sending || loading} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><PublicEventOrdersAdmin key={`${selectedOrder.id}:${publicDetailRevision}`} eventId={Number(event.id)} userId={userId} selectedOrderId={selectedOrder.id} onUpdated={() => setOverviewRevision(v => v + 1)} /></fieldset> :
+      onOpenPublic={id => openDetail('public', id)} onOpenMember={id => openDetail('member', id)} />}
+    {selectedOrder && <dialog ref={detailRef} className="pv-reservation-modal" aria-labelledby="reservation-modal-title" onCancel={event => { event.preventDefault(); closeDetail(); }}>
+      <header className="pv-reservation-modal__header"><h2 id="reservation-modal-title">Reserva {selectedOrder.source === 'public' ? 'pública' : 'de socio'} #{selectedOrder.id}</h2><button ref={detailCloseRef} type="button" disabled={publicBusy || publicDetailBusy || !!sending || loading} onClick={closeDetail} aria-label="Cerrar detalle de la reserva">Cerrar</button></header>
+      <div className="pv-reservation-modal__body">
+      {selectedOrder.source === 'member' && notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
+      {selectedOrder.source === 'member' && proofError && <Notice kind="error">{proofError}</Notice>}
+      {selectedOrder.source === 'public' ? <fieldset disabled={publicBusy || !!sending || loading} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><PublicEventOrdersAdmin key={`${selectedOrder.id}:${publicDetailRevision}`} eventId={Number(event.id)} userId={userId} selectedOrderId={selectedOrder.id} onUpdated={() => setOverviewRevision(v => v + 1)} onBusyChange={setPublicDetailBusy} /></fieldset> :
       <fieldset disabled={publicBusy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><div style={{ minWidth: 0 }}><h3>Detalle del pedido de socio #{selectedOrder.id}</h3>{orders.some(order => String(order.id) === selectedOrder.id) ? <div className="pv-stack">{orders.filter(order => String(order.id) === selectedOrder.id).map((order, index) => {
       const id = String(order.id), draft = drafts[id] || emptyOrderDraft(), method = value(order, 'orderMethod', 'order_method'), manual = method === 'manual';
       const paymentMethod = value(order, 'paymentMethod', 'payment_method'), paymentDestination = value(order, 'paymentDestination', 'payment_destination');
@@ -594,7 +625,8 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
         </>}
       </article>;
     })}</div> : <p className="pv-note">No se encontró este pedido. Actualiza la lista.</p>}<p className="pv-note">Solo los pedidos con estado «Pagado» representan pagos confirmados.</p></div></fieldset>}
-    </div>}
+      </div>
+    </dialog>}
     <details style={{ marginTop: 24 }}><summary>Confirmaciones de asistencia ({rsvps.length})</summary><p className="pv-note">Las confirmaciones de asistencia no son pedidos ni se suman al resumen de entradas.</p>{rsvps.length ? <div className="pv-list">{rsvps.map((r, index) => <div className="pv-list-row" key={r.id || index}><div><strong>{value(r, 'name', 'familyName', 'family_name', 'family_users', 'address', 'family_address') || `Familia #${value(r, 'familyId', 'family_id') || '—'}`}</strong><small>{value(r, 'email', 'phone') || ''}</small><EventBreakdown item={r} /></div><Badge tone={flag(r.attending) ? 'good' : 'neutral'}>{flag(r.attending) ? 'Asistirá' : 'No asistirá'}</Badge></div>)}</div> : <p className="pv-note">Todavía no hay confirmaciones de asistencia.</p>}</details>
     <details style={{ marginTop: 16 }}><summary>Estado de avisos de familias</summary><AdminEventNotices eventId={event.id} userId={userId} onAccessError={status => {
       onClose();

@@ -31,9 +31,13 @@ export async function enqueuePublicCarteroNotices(conn, eventId, orderId, kind) 
   // Las 00:00 utilizadas como marcador no deben presentarse como hora cierta.
   const eventDate = / 00:00:00$/.test(String(o.event_date)) ? String(o.event_date).slice(0, 10) : o.event_date;
   const body = [
+    ...(extra ? ['Mensaje adicional de administración (no modifica el estado indicado):', String(extra).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 4000), ''] : []),
+    'El estado podría haber cambiado. La declaración de socio no es una membresía verificada ni crea una familia.',
+    'La recepción de un archivo no demuestra el pago. Contacta con la organización ante cualquier duda.',
+    ...(kind === 'confirmed' ? ['Muestra este correo de confirmación en el evento para recibir tus entradas. Administración comprobará el estado del pedido antes de entregarlas.'] : []),
+    '',
     `Evento: ${line(o.title)}`, `Fecha: ${line(eventDate)}`, `Lugar: ${line(o.location || 'Por confirmar')}`,
     `Pedido: ${o.id}`, `Estado en el momento de este aviso: ${kind === 'pending' ? 'pendiente de verificación' : 'pago confirmado por administración'}`,
-    'El estado podría haber cambiado. La declaración de socio no es una membresía verificada ni crea una familia.',
     `Declara ser socio: ${Number(o.declared_member) === 1 ? 'sí' : 'no'}`,
     `Adultos: ${o.adult_qty}`, `Niños: ${o.child_qty}`, `Invitados: ${o.guest_qty}`,
     `Importe: ${(Number(o.amount_cents) / 100).toFixed(2)} EUR`, `Método: ${o.payment_method === 'transfer' ? 'transferencia' : 'Bizum'}`,
@@ -42,9 +46,7 @@ export async function enqueuePublicCarteroNotices(conn, eventId, orderId, kind) 
     `Nombre: ${line(o.full_name)}`, `Email: ${line(o.email)}`, `Teléfono: ${line(o.phone)}`,
     `Urbanización: ${line(o.urbanization)}`, `Calle: ${line(o.street)}`, `Número: ${line(o.street_number)}`,
     `Bloque: ${line(o.block)}`, `Piso: ${line(o.floor)}`, `Letra: ${line(o.letter)}`, `Comentarios: ${line(o.comments)}`,
-    `Web: ${site()}`, 'La recepción de un archivo no demuestra el pago. Contacta con la organización ante cualquier duda.',
-    ...(kind === 'confirmed' ? ['Muestra este correo de confirmación en el evento para recibir tus entradas. Administración comprobará el estado del pedido antes de entregarlas.'] : []),
-    ...(extra ? ['', 'Mensaje adicional de administración (no modifica el estado indicado):', String(extra).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 4000)] : []),
+    `Web: ${site()}`,
   ].join('\n');
   for (const r of recipients) {
     const reason = !r.email || !isEmail(r.email) ? 'recipient_missing' : !mailConfigured(settings, false) ? 'smtp_not_configured' : null;

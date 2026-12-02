@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { Download, Eye } from 'lucide-react';
 import './Private.css';
 
-export type PublicEventOrdersAdminProps = { eventId: number; userId: number; selectedOrderId?: string; onUpdated?: () => void };
+export type PublicEventOrdersAdminProps = { eventId: number; userId: number; selectedOrderId?: string; onUpdated?: () => void; onBusyChange?: (busy: boolean) => void };
 
 type Order = {
   id: string; event_id: string; status: string; declared_member: boolean;
@@ -133,13 +133,13 @@ function parsePage(data: unknown, eventId: number, before: string | null): Page 
 }
 
 /** Integrar dentro de administración con el evento y el usuario de sesión actuales. */
-export default function PublicEventOrdersAdmin({ eventId, userId, selectedOrderId, onUpdated }: PublicEventOrdersAdminProps) {
+export default function PublicEventOrdersAdmin({ eventId, userId, selectedOrderId, onUpdated, onBusyChange }: PublicEventOrdersAdminProps) {
   if (!positiveId(eventId) || !positiveId(userId) || (selectedOrderId !== undefined && !positiveId(selectedOrderId))) return <section className="pv-card" role="alert">Evento, reserva o identidad de administración no válidos.</section>;
   // Una identidad o evento distintos no deben reutilizar datos ni formularios anteriores.
-  return <OrdersView key={`${eventId}:${userId}:${selectedOrderId || 'all'}`} eventId={eventId} userId={userId} selectedOrderId={selectedOrderId} onUpdated={onUpdated} />;
+  return <OrdersView key={`${eventId}:${userId}:${selectedOrderId || 'all'}`} eventId={eventId} userId={userId} selectedOrderId={selectedOrderId} onUpdated={onUpdated} onBusyChange={onBusyChange} />;
 }
 
-function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEventOrdersAdminProps) {
+function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange }: PublicEventOrdersAdminProps) {
   // El cursor existente devuelve primero el pedido seleccionado sin recorrer todas las páginas.
   const [cursor, setCursor] = useState<string | null>(() => selectedOrderId && Number(selectedOrderId) < Number.MAX_SAFE_INTEGER ? String(Number(selectedOrderId) + 1) : null);
   const [previous, setPrevious] = useState<(string | null)[]>([]);
@@ -158,6 +158,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated }: PublicEvent
   const epoch = useRef(0);
   const controllers = useRef(new Set<AbortController>());
   const base = `/api/admin/events/${encodeURIComponent(String(eventId))}/public-orders`;
+  useLayoutEffect(() => { onBusyChange?.(!!busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
   // El GET directo de justificantes exige al servidor cotejar adminId con la
   // sesión administrativa y aplicar los controles de seguridad. El ID no es una credencial.
   // Contrato: POST {base}/:orderId/address recibe solo {urbanization, street,
