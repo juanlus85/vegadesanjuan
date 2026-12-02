@@ -82,7 +82,15 @@ function removeLock(eventId: number, orderId: string) {
   localStorage.removeItem(lockKey(eventId, orderId));
   if (localStorage.getItem(lockKey(eventId, orderId)) !== null) throw new Error('storage');
 }
-class SessionError extends Error {}
+class SessionError extends Error {
+  constructor(message: string, public readonly responseStatus?: number, public readonly serverMessage?: string) { super(message); }
+}
+class ControlledResponseError extends Error {
+  constructor(public readonly status: number, message: string) { super(message); }
+}
+class UncertainResponseError extends Error {
+  constructor(public readonly status: number) { super('Respuesta no verificable'); }
+}
 
 async function assertAdminSession(userId: number, signal: AbortSignal) {
   try {
@@ -96,6 +104,38 @@ async function assertAdminSession(userId: number, signal: AbortSignal) {
     if (signal.aborted) throw new Error('abort');
     throw new SessionError('No se pudo confirmar la sesión de administración. Recarga la página o inicia sesión de nuevo.');
   }
+}
+async function parseActionResponse(response: Response, userId: number, signal: AbortSignal): Promise<Record<string, unknown>> {
+  const isJson = /^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '');
+  if (response.status === 401 || response.status === 403) {
+    let serverMessage: string | undefined;
+    if (isJson) {
+      try {
+        const data: unknown = await response.json();
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          const result = data as Record<string, unknown>;
+          if (result.ok === false && typeof result.error === 'string' && result.error.trim()) serverMessage = result.error;
+        }
+      } catch { /* Una respuesta malformada sigue siendo un fallo de sesión incierto. */ }
+    }
+    throw new SessionError('La sesión de administración ya no es válida.', response.status, serverMessage);
+  }
+  if (!isJson || (!response.ok && (response.status < 400 || response.status >= 500))) throw new UncertainResponseError(response.status);
+  let data: unknown;
+  try { data = await response.json(); } catch { throw new UncertainResponseError(response.status); }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new UncertainResponseError(response.status);
+  const result = data as Record<string, unknown>;
+  if (!response.ok) {
+    if (result.ok !== false || typeof result.error !== 'string' || !result.error.trim()) throw new UncertainResponseError(response.status);
+    // Un error controlado solo se muestra como tal si la sesión sigue siendo la esperada.
+    try { await assertAdminSession(userId, signal); }
+    catch (error) {
+      if (error instanceof SessionError) throw new SessionError(error.message, response.status, result.error);
+      throw error;
+    }
+    throw new ControlledResponseError(response.status, result.error);
+  }
+  return result;
 }
 function parsePage(data: unknown, eventId: number, before: string | null): Page {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('page');
@@ -148,6 +188,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState<Message | null>(null);
+  const [orderFailures, setOrderFailures] = useState<Record<string, string>>({});
   const [accessBlocked, setAccessBlocked] = useState(false);
   const [foreground, setForeground] = useState(() => document.visibilityState !== 'hidden' && document.hasFocus());
   const [reviewable, setReviewable] = useState<Record<string, boolean>>({});
@@ -190,7 +231,20 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
       active.current = true; setPage(null); setForeground(true); setRevision(value => value + 1);
     };
     const visibility = () => document.visibilityState === 'hidden' ? pause() : resume();
-    const storage = (event: StorageEvent) => { if (!event.key || event.key.startsWith(lockPrefix)) { setLocksVersion(value => value + 1); setReviewable({}); } };
+    const storage = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith(lockPrefix)) {
+        setLocksVersion(value => value + 1); setReviewable({});
+        const eventLockPrefix = `${lockPrefix}${eventId}:`;
+        if (!event.key) setOrderFailures({});
+        else if (event.key.startsWith(eventLockPrefix)) {
+          const orderId = event.key.slice(eventLockPrefix.length);
+          setOrderFailures(current => {
+            if (!(orderId in current)) return current;
+            const next = { ...current }; delete next[orderId]; return next;
+          });
+        }
+      }
+    };
     window.addEventListener('blur', pause); window.addEventListener('focus', resume);
     window.addEventListener('pagehide', pause); window.addEventListener('pageshow', resume);
     document.addEventListener('visibilitychange', visibility); window.addEventListener('storage', storage);
@@ -199,7 +253,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
       window.removeEventListener('pagehide', pause); window.removeEventListener('pageshow', resume);
       document.removeEventListener('visibilitychange', visibility); window.removeEventListener('storage', storage);
     };
-  }, []);
+  }, [eventId]);
 
   useEffect(() => {
     if (!foreground || accessBlocked) { setPage(null); setLoading(false); return; }
@@ -250,10 +304,27 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
     if (isOwner(startedAt)) { busyRef.current = false; setBusy(''); }
   }
   function refresh() { if (busyRef.current || loading) return; setPage(null); setRevision(value => value + 1); }
+  function clearOrderFailure(orderId: string) {
+    setOrderFailures(current => {
+      if (!(orderId in current)) return current;
+      const next = { ...current }; delete next[orderId]; return next;
+    });
+  }
+  function showOrderFailure(orderId: string, failure: string) {
+    setOrderFailures(current => ({ ...current, [orderId]: failure }));
+    setMessage({ kind: 'error', text: failure });
+  }
+  function controlledFailure(orderId: string, error: ControlledResponseError) {
+    return `Respuesta del servidor para el pedido #${orderId} (HTTP ${error.status}): ${error.message} Actualiza la reserva, revisa el estado y el extracto y consulta con administración antes de actuar. El bloqueo local se mantiene; no repitas la operación.`;
+  }
+  function uncertainFailure(failure: string, error: unknown) {
+    if (error instanceof UncertainResponseError) return `${failure} Respuesta no verificable del servidor (HTTP ${error.status}).`;
+    return error instanceof SessionError && error.serverMessage ? `${failure} Respuesta del servidor (HTTP ${error.responseStatus}): ${error.serverMessage} Actualiza la reserva y revisa su estado antes de actuar.` : failure;
+  }
 
   async function mutate(order: Order, action: Action, payload: Record<string, unknown>) {
     if (readLock(eventId, order.id) || !begin()) return;
-    const { controller, startedAt, finish } = controllerForAction(); setBusy(order.id); setMessage(null);
+    const { controller, startedAt, finish } = controllerForAction(); setBusy(order.id); setMessage(null); clearOrderFailure(order.id);
     let sent = false;
     try {
       await assertAdminSession(userId, controller.signal);
@@ -269,11 +340,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
         headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify(payload),
       });
-      if (response.status === 401 || response.status === 403) throw new SessionError('La sesión de administración ya no es válida.');
-      if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) throw new Error('result');
-      const data: unknown = await response.json();
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('result');
-      const result = data as Record<string, unknown>;
+      const result = await parseActionResponse(response, userId, controller.signal);
       if (result.ok !== true || (action === 'confirm' && (result.status !== 'paid' || typeof result.replay !== 'boolean')) ||
         (action === 'deliver' && (result.delivered !== true || typeof result.replay !== 'boolean')) ||
         (action === 'cancel' && (result.status !== 'cancelled' || typeof result.replay !== 'boolean'))) throw new Error('result');
@@ -289,15 +356,15 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
       if (!isOwner(startedAt)) return;
       if (sent) {
         if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); }
-        setMessage({ kind: 'error', text: `Resultado incierto para el pedido #${order.id}: la operación podría haberse realizado. No la repitas. Consulta el pedido, el extracto y a administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.` });
+        showOrderFailure(order.id, error instanceof ControlledResponseError ? controlledFailure(order.id, error) : uncertainFailure(`Resultado incierto para el pedido #${order.id}: la operación podría haberse realizado. No la repitas. Consulta el pedido, el extracto y a administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.`, error));
       }
       else if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); setMessage({ kind: 'error', text: error.message }); }
-      else setMessage({ kind: 'error', text: 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
+      else showOrderFailure(order.id, 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.');
     } finally { finish(); end(startedAt); }
   }
   async function updateAddress(order: Order, address: Address): Promise<boolean> {
     if (!validAddress(address) || readLock(eventId, order.id) || !begin()) return false;
-    const { controller, startedAt, finish } = controllerForAction(); setBusy(order.id); setMessage(null);
+    const { controller, startedAt, finish } = controllerForAction(); setBusy(order.id); setMessage(null); clearOrderFailure(order.id);
     let sent = false;
     try {
       await assertAdminSession(userId, controller.signal);
@@ -312,11 +379,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
         headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify(address),
       });
-      if (response.status === 401 || response.status === 403) throw new SessionError('La sesión de administración ya no es válida.');
-      if (!response.ok || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) throw new Error('result');
-      const data: unknown = await response.json();
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('result');
-      const result = data as Record<string, unknown>;
+      const result = await parseActionResponse(response, userId, controller.signal);
       if (result.ok !== true || !positiveId(result.orderId) || String(result.orderId) !== order.id) throw new Error('result');
       await assertAdminSession(userId, controller.signal);
       if (!isCurrent(controller, startedAt)) return false;
@@ -329,17 +392,17 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
       if (!isOwner(startedAt)) return false;
       if (sent) {
         if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); }
-        setMessage({ kind: 'error', text: `Resultado incierto para la dirección del pedido #${order.id}: podría haberse actualizado. No repitas el envío. Actualiza la página, revisa el domicilio y consulta con administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.` });
+        showOrderFailure(order.id, error instanceof ControlledResponseError ? controlledFailure(order.id, error) : uncertainFailure(`Resultado incierto para la dirección del pedido #${order.id}: podría haberse actualizado. No repitas el envío. Actualiza la página, revisa el domicilio y consulta con administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.`, error));
       } else if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); setMessage({ kind: 'error', text: error.message }); }
-      else setMessage({ kind: 'error', text: 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
+      else showOrderFailure(order.id, 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.');
       return false;
     } finally { finish(); end(startedAt); }
   }
   function unlock(order: Order) {
     if (!reviewable[order.id] || busyRef.current || loading) return;
     if (!window.confirm(readLock(eventId, order.id) === 'address' ? `¿Has actualizado y comprobado el domicilio del pedido #${order.id}, el extracto y la entrega, y consultado con administración que no hay ninguna operación en curso? Retirar el bloqueo local no confirma el resultado.` : `¿Has actualizado y comprobado el pedido #${order.id}, el extracto y la entrega, y consultado con administración que no hay ninguna operación en curso? Retirar el bloqueo local no confirma el resultado.`)) return;
-    try { removeLock(eventId, order.id); setLocksVersion(value => value + 1); setReviewable(current => ({ ...current, [order.id]: false })); setMessage({ kind: 'error', text: `Bloqueo local del pedido #${order.id} retirado tras tu revisión. Comprueba de nuevo el estado antes de actuar.` }); }
-    catch { setMessage({ kind: 'error', text: 'No se pudo retirar el bloqueo local. No repitas la operación.' }); }
+    try { removeLock(eventId, order.id); setLocksVersion(value => value + 1); setReviewable(current => ({ ...current, [order.id]: false })); clearOrderFailure(order.id); setMessage({ kind: 'error', text: `Bloqueo local del pedido #${order.id} retirado tras tu revisión. Comprueba de nuevo el estado antes de actuar.` }); }
+    catch { showOrderFailure(order.id, 'No se pudo retirar el bloqueo local. No repitas la operación.'); }
   }
 
   const visible = foreground && !accessBlocked && !loading ? page : null;
@@ -354,7 +417,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
     {!accessBlocked && <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={refresh} disabled={loading || !!busy || !foreground}>Actualizar esta página</button></div>}
     {visible && <>
       {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).length === 0 ? <p className="pv-note">{selectedOrderId ? 'No se encontró esta reserva. Actualiza el resumen antes de continuar.' : 'No hay reservas públicas en esta página.'}</p> : <div className="pv-stack" style={{ marginTop: 18 }}>
-        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} addressLocked={readLock(eventId, order.id) === 'address'} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} onMutate={mutate} onUpdateAddress={updateAddress} onUnlock={unlock} />)}
+        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} addressLocked={readLock(eventId, order.id) === 'address'} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} failure={orderFailures[order.id]} onMutate={mutate} onUpdateAddress={updateAddress} onRefresh={refresh} onUnlock={unlock} />)}
       </div>}
       {!selectedOrderId && <><div className="pv-actions" style={{ marginTop: 18 }}>
         <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!previous.length || !!busy} onClick={() => { setPage(null); setCursor(previous[previous.length - 1]); setPrevious(current => current.slice(0, -1)); }}>Página anterior</button>
@@ -367,11 +430,13 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
 
 type CardProps = {
   order: Order; proofUrl: string; busy: boolean; locked: boolean; addressLocked: boolean; storageUnavailable: boolean; reviewable: boolean;
+  failure?: string;
   onMutate: (order: Order, action: Action, payload: Record<string, unknown>) => Promise<void>;
   onUpdateAddress: (order: Order, address: Address) => Promise<boolean>;
+  onRefresh: () => void;
   onUnlock: (order: Order) => void;
 };
-function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavailable, reviewable, onMutate, onUpdateAddress, onUnlock }: CardProps) {
+function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavailable, reviewable, failure, onMutate, onUpdateAddress, onRefresh, onUnlock }: CardProps) {
   const [mode, setMode] = useState<'confirm' | 'cancel' | 'address' | null>(null);
   const [address, setAddress] = useState<Address>(() => addressOf(order));
   const [amount, setAmount] = useState('');
@@ -440,7 +505,14 @@ function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavai
     <h3 style={{ marginTop: 18 }}>Justificante privado</h3>
     {order.has_proof ? busy ? <p className="pv-note">Justificante disponible cuando termine la operación en curso.</p> : <div className="pv-actions"><a className="pv-btn pv-btn--small pv-btn--secondary" href={`${proofUrl}&disposition=inline`} target="_blank" rel="noopener noreferrer" aria-label={`Ver justificante del pedido ${order.id} en una pestaña nueva`}><Eye size={15} /> Ver</a><a className="pv-btn pv-btn--small pv-btn--secondary" href={proofUrl} download rel="noopener noreferrer" aria-label={`Descargar justificante del pedido ${order.id}`}><Download size={15} /> Descargar</a></div> : <p className="pv-note">No consta justificante en este pedido.</p>}
     <p className="pv-note">El comprobante no acredita el ingreso; revisa el extracto.</p>
-    {locked && <div className="pv-notice pv-notice--error" role="alert" style={{ marginTop: 15 }}>{storageUnavailable ? 'El almacenamiento local no está disponible; las operaciones están bloqueadas.' : 'Este pedido tiene un resultado incierto o pendiente de revisión. No repitas la solicitud. Actualiza la página, revisa el estado y el extracto y consulta con administración. El bloqueo es local a este navegador.'}</div>}
+    {locked && <>
+      <div className="pv-notice pv-notice--error" role="alert" style={{ marginTop: 15 }}>
+        <div>{storageUnavailable ? 'El almacenamiento local no está disponible; las operaciones están bloqueadas.' : 'Este pedido tiene un resultado incierto o pendiente de revisión. No repitas la solicitud. Actualiza la reserva, revisa el estado y el extracto y consulta con administración. El bloqueo es local a este navegador.'}</div>
+        {failure && <div style={{ marginTop: 8 }}>{failure}</div>}
+        <div style={{ marginTop: 8 }}>Actualizar no quita el bloqueo ni confirma el pago.</div>
+      </div>
+      <div className="pv-actions" style={{ marginTop: 8 }}><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={busy} onClick={onRefresh}>Actualizar esta reserva</button></div>
+    </>}
     {addressLocked && <p className="pv-note">Comprueba también el domicilio actualizado antes de retirar el bloqueo.</p>}
     {locked && !storageUnavailable && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!reviewable || busy} onClick={() => onUnlock(order)}>He consultado y revisado; retirar bloqueo local</button>}
     <div className="pv-actions" style={{ marginTop: 15 }}>
@@ -450,7 +522,7 @@ function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavai
     </div>
     {order.status !== 'paid' && <p className="pv-note">Solo se pueden marcar como entregadas las entradas de pedidos pagados.</p>}
     {mode === 'confirm' && ['pending', 'needs_review'].includes(order.status) && <form className="pv-form" onSubmit={event => submit(event, 'confirm')}>
-      <p className="pv-note">Revisa el extracto y usa el identificador de la operación bancaria, no el nombre ni el concepto. Referencias diferentes pueden describir el mismo movimiento. Si un pago cubre varios pedidos, solicita revisión especial.</p>
+      <p className="pv-note">Revisa el extracto y usa el identificador de la operación bancaria, no el nombre ni el concepto. «BIZUM» es un método de pago, no un identificador único del movimiento. Referencias diferentes pueden describir el mismo movimiento. Si un pago cubre varios pedidos, solicita revisión especial.</p>
       <label>Importe realmente ingresado (€)<input required inputMode="decimal" value={amount} disabled={!allowed} onChange={event => { setAmount(event.target.value); setReviewed(false); }} /></label>
       <label>Referencia bancaria identificadora<input required maxLength={255} value={reference} disabled={!allowed} onChange={event => { setReference(event.target.value); setReviewed(false); }} /></label>
       <label className="pv-checkbox"><input type="checkbox" checked={reviewed} disabled={!allowed} onChange={event => setReviewed(event.target.checked)} /><span>He revisado el extracto y comprobado que el ingreso y el importe corresponden a este pedido.</span></label>

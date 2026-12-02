@@ -1,3 +1,7 @@
+## Diagnóstico de pagos públicos
+
+La ficha mostrará el motivo de los rechazos controlados del servidor y permitirá actualizar la reserva junto al aviso de bloqueo. Mantener el bloqueo y la revisión de operaciones cuyo resultado no se ha confirmado; recordar que Bizum es el método y se necesita la referencia identificadora del movimiento.
+
 # Vega de San Juan — plan de implementación
 
 ## Orden de los correos de reserva

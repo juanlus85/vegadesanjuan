@@ -1,3 +1,7 @@
+## Solicitud: bloqueo al confirmar pago de una reserva pública
+
+- [x] Cuando falle la confirmación de un pago, mostrar el motivo controlado que devuelve el servidor y facilitar la actualización y revisión de la reserva junto al bloqueo, sin desactivar las protecciones de resultados inciertos. Aclarar que «Bizum» no identifica por sí solo el movimiento bancario.
+
 # Resultados de la aplicación — v1.3.5 desplegada y v1.4.0 en preparación
 
 ## Solicitud: ordenar los correos de reservas
