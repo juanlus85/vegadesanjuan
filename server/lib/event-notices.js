@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import db from './db.js';
 import { getSettings, isEmail, mailConfigured, sendMail, validateSetting } from './mail.js';
+import { eventEmailHtml } from './event-email-format.js';
 import { HttpError } from './stripe.js';
 
 // Contrato: el llamante mantiene abierta la MISMA transacción que crea el
@@ -19,19 +20,60 @@ const safeLine = value => String(value ?? '').replace(/[\x00-\x1f\x7f\u2028\u202
 const mailKey = address => createHash('sha256').update(address.trim().toLowerCase()).digest('hex');
 const sameId = (a, b) => a != null && b != null && String(a) === String(b);
 
+// Las fechas de eventos son horas civiles locales, no instantes UTC.
+function eventDate(value) {
+  const raw = String(value ?? '');
+  const parts = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(raw);
+  if (!parts) return safeLine(raw);
+  const [, year, month, day, hour, minute, second] = parts;
+  return `${day}/${month}/${year}${hour === '00' && minute === '00' && second === '00' ? '' : ` ${hour}:${minute} h`}`;
+}
+
+// Mismas reglas que public-cartero-notices.js, pero la falta de origen no
+// puede impedir la creación de un pedido familiar ni de su instantánea.
+function eventLink(eventId) {
+  const value = process.env.APP_ORIGIN;
+  try {
+    const u = new URL(value);
+    if (u.origin !== value.replace(/\/$/, '') || (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)))) return null;
+    return `${u.origin}/eventos/${eventId}`;
+  } catch { return null; }
+}
+
 function bodyFor(order, family, contact, comments, kind, extra) {
-  const state = kind === 'pending'
-    ? 'En el momento de registrar la solicitud el pedido estaba pendiente. Este aviso no acredita ningún pago. El estado puede haber cambiado; consulta tus pedidos. Una vez confirmado el pago, deberás mostrar el correo de confirmación en el evento para recibir las entradas.'
-    : 'El pago del pedido ha sido confirmado. Debes mostrar este correo en el evento para recibir las entradas. Este mensaje refleja el estado al enviarse: la organización comprobará el estado actual del pedido antes de entregarlas.';
-  const payment = order.payment_method === 'transfer' || order.payment_method === 'bizum'
-    ? `\nMétodo del pedido: ${order.payment_method === 'transfer' ? 'Transferencia' : 'Bizum'}\nDestino del pedido: ${order.payment_destination ? safeLine(order.payment_destination) : 'No consta (histórico)'}${order.payment_method === 'transfer' && order.payment_destination === 'ES22 0081 0265 9800 0147 6850' ? '\nTitular: ASOC DE VECINOS VEGA DE SAN JUAN' : ''}` : '';
+  const message = String(extra ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ');
+  const payment = order.payment_method === 'transfer' || order.payment_method === 'bizum' ? [
+    `Método del pedido: ${order.payment_method === 'transfer' ? 'Transferencia' : 'Bizum'}`,
+    `Destino del pedido: ${order.payment_destination ? safeLine(order.payment_destination) : 'No consta (histórico)'}`,
+    ...(order.payment_method === 'transfer' && order.payment_destination === 'ES22 0081 0265 9800 0147 6850' ? ['Titular: ASOC DE VECINOS VEGA DE SAN JUAN'] : []),
+  ] : [];
   // La dirección se almacena como UNA cadena completa: conserva urbanización,
-  // calle, número, bloque, piso y letra cuando se declararon, sin inferirlos.
-  const familyData = `\n\nDatos familiares en el momento del aviso:\nNombre: ${safeLine(contact?.name || 'No consta')}\nCorreo: ${safeLine(contact?.email || 'No consta')}\nTeléfono: ${safeLine(family.phone || 'No consta')}\nDirección completa: ${safeLine(family.address || 'No consta')}` +
-    (comments ? `\nComentarios: ${String(comments).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 2000)}` : '');
-  const eventDate = / 00:00:00$/.test(String(order.starts_at)) ? String(order.starts_at).slice(0, 10) : order.starts_at;
-  return (extra ? `Mensaje adicional de administración (no modifica el estado indicado):\n${extra}\n\n` : '') +
-    `${state}\n\nEvento: ${safeLine(order.title)}\nFecha: ${safeLine(eventDate)}\nLugar: ${safeLine(order.location || 'Por confirmar')}\nPedido nº: ${order.id}\nSocios: ${order.member_qty}\nInvitados: ${order.guest_qty}\nImporte: ${(Number(order.amount_cents) / 100).toFixed(2)} EUR${payment}${familyData}`;
+  // calle, número, bloque, piso y letra cuando se declararon, sin inferirlos ni
+  // truncar pares Unicode: VARCHAR(255) cuenta caracteres, no unidades UTF-16.
+  const address = String(family.address || 'No consta').replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ');
+  const link = eventLink(order.event_id);
+  return [
+    ...(message ? [message, ''] : []),
+    'DETALLES DE LA RESERVA',
+    `Evento: ${safeLine(order.title)}`,
+    `Fecha: ${eventDate(order.starts_at)}`,
+    `Lugar: ${safeLine(order.location || 'Por confirmar')}`,
+    `Pedido nº: ${order.id}`,
+    `Estado en el momento del aviso: ${kind === 'pending' ? 'Pendiente de confirmación del pago' : 'Confirmado (pago confirmado)'}`,
+    ...(kind === 'confirmed' ? ['Debes mostrar este correo en el evento para recibir las entradas.'] : []),
+    `Socios: ${order.member_qty}`,
+    `Invitados: ${order.guest_qty}`,
+    `Importe: ${(Number(order.amount_cents) / 100).toFixed(2).replace('.', ',')} €`,
+    ...payment,
+    '',
+    'Datos familiares:',
+    `Nombre: ${safeLine(contact?.name || 'No consta')}`,
+    `Correo: ${safeLine(contact?.email || 'No consta')}`,
+    `Teléfono: ${safeLine(family.phone || 'No consta')}`,
+    `Dirección completa: ${address}`,
+    ...(comments ? [`Comentarios: ${String(comments).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 2000)}`] : []),
+    ...(link ? ['', `Ver el evento: ${link}`] : []),
+  ].join('\n');
 }
 
 async function accountFor(conn, id, familyId) {
@@ -214,7 +256,8 @@ async function transmitNotice(candidate, settings) {
       // los locks aún retenidos minimiza la ventana de carrera: después de
       // iniciado, un cambio de cuenta, cancelación o fallo de COMMIT no puede
       // retirar SMTP ni demostrar que no se entregó. Nunca se reintenta.
-      delivery = sendMail({ to: notice.recipient_email, subject: notice.subject, text: notice.body, settings }).then(
+      delivery = sendMail({ to: notice.recipient_email, subject: notice.subject, text: notice.body,
+        html: eventEmailHtml({ subject: notice.subject, text: notice.body }), settings }).then(
         result => result.deliveries?.[0]?.status === 'accepted' ? { state: 'accepted', reason: null }
           : result.deliveries?.[0]?.status === 'rejected' ? { state: 'rejected', reason: 'smtp_rejected' }
             : { state: 'unknown', reason: 'smtp_uncertain' },

@@ -1,10 +1,26 @@
 import { createHash } from 'node:crypto';
 import db from './db.js';
 import { getSettings, isEmail, mailConfigured, sendMail, validateSetting } from './mail.js';
+import { eventEmailHtml } from './event-email-format.js';
 
 // Se llama dentro de la MISMA transacción que inserta o confirma el pedido.
 // Los textos son instantáneas históricas; nunca se adjunta el justificante.
 function line(value) { return String(value ?? '').replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ').slice(0, 4000); }
+function field(label, value) {
+  const safe = line(value);
+  return safe.trim() ? `${label}: ${safe}` : null;
+}
+function eventDate(value) {
+  if (value == null || !String(value).trim()) return '';
+  // DATE_FORMAT entrega componentes locales del evento, no un instante UTC.
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(String(value));
+  const months = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  if (!match || !months[Number(match[2]) - 1]) return line(String(value).replace(/ 00:00:00$/, ''));
+  const [, year, month, day, hour, minute, second] = match;
+  const date = `${Number(day)} de ${months[Number(month) - 1]} de ${year}`;
+  if (hour === '00' && minute === '00' && second === '00') return date;
+  return `${date} a las ${hour}:${minute}${second === '00' ? '' : `:${second}`}`;
+}
 function site() {
   const value = process.env.APP_ORIGIN;
   try {
@@ -28,26 +44,24 @@ export async function enqueuePublicCarteroNotices(conn, eventId, orderId, kind) 
   const recipients = [{ role: 'applicant', key: 'applicant', email: o.email }];
   if (!organizations.length) recipients.push({ role: 'organization', key: 'organization:missing', email: null });
   for (const email of organizations) recipients.push({ role: 'organization', key: 'organization:' + createHash('sha256').update(email.toLowerCase()).digest('hex'), email });
-  // Las 00:00 utilizadas como marcador no deben presentarse como hora cierta.
-  const eventDate = / 00:00:00$/.test(String(o.event_date)) ? String(o.event_date).slice(0, 10) : o.event_date;
+  const amount = o.amount_cents == null || String(o.amount_cents).trim() === '' ? '' : `${(Number(o.amount_cents) / 100).toFixed(2).replace('.', ',')} €`;
+  const method = o.payment_method === 'transfer' ? 'transferencia' : o.payment_method === 'bizum' ? 'Bizum' : '';
   const body = [
-    ...(extra ? ['Mensaje adicional de administración (no modifica el estado indicado):', String(extra).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 4000), ''] : []),
-    'El estado podría haber cambiado. La declaración de socio no es una membresía verificada ni crea una familia.',
-    'La recepción de un archivo no demuestra el pago. Contacta con la organización ante cualquier duda.',
-    ...(kind === 'confirmed' ? ['Muestra este correo de confirmación en el evento para recibir tus entradas. Administración comprobará el estado del pedido antes de entregarlas.'] : []),
-    '',
-    `Evento: ${line(o.title)}`, `Fecha: ${line(eventDate)}`, `Lugar: ${line(o.location || 'Por confirmar')}`,
-    `Pedido: ${o.id}`, `Estado en el momento de este aviso: ${kind === 'pending' ? 'pendiente de verificación' : 'pago confirmado por administración'}`,
-    `Declara ser socio: ${Number(o.declared_member) === 1 ? 'sí' : 'no'}`,
-    `Adultos: ${o.adult_qty}`, `Niños: ${o.child_qty}`, `Invitados: ${o.guest_qty}`,
-    `Importe: ${(Number(o.amount_cents) / 100).toFixed(2)} EUR`, `Método: ${o.payment_method === 'transfer' ? 'transferencia' : 'Bizum'}`,
-    `Destino del pedido: ${line(o.payment_method === 'transfer' ? 'ES22 0081 0265 9800 0147 6850' : o.bizum_destination)}`,
+    ...(extra ? [String(extra).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ').slice(0, 4000), ''] : []),
+    'DETALLES DE LA RESERVA',
+    field('Evento', o.title), field('Fecha', eventDate(o.event_date)), field('Lugar', o.location),
+    field('Pedido', o.id), `Estado al crear este aviso: ${kind === 'pending' ? 'pendiente de verificación' : 'pago confirmado por administración'}`,
+    ...(kind === 'confirmed' ? ['Muestra este correo de confirmación en el evento para recoger tus entradas.'] : []),
+    field('Declara ser socio', o.declared_member == null || String(o.declared_member).trim() === '' ? '' : Number(o.declared_member) === 1 ? 'sí' : 'no'),
+    field('Adultos', o.adult_qty), field('Niños', o.child_qty), field('Invitados', o.guest_qty),
+    field('Importe', amount), field('Método', method),
+    field('Destino del pedido', o.payment_method === 'transfer' ? 'ES22 0081 0265 9800 0147 6850' : o.payment_method === 'bizum' ? o.bizum_destination : ''),
     ...(o.payment_method === 'transfer' ? ['Titular: ASOC DE VECINOS VEGA DE SAN JUAN'] : []),
-    `Nombre: ${line(o.full_name)}`, `Email: ${line(o.email)}`, `Teléfono: ${line(o.phone)}`,
-    `Urbanización: ${line(o.urbanization)}`, `Calle: ${line(o.street)}`, `Número: ${line(o.street_number)}`,
-    `Bloque: ${line(o.block)}`, `Piso: ${line(o.floor)}`, `Letra: ${line(o.letter)}`, `Comentarios: ${line(o.comments)}`,
-    `Web: ${site()}`,
-  ].join('\n');
+    field('Nombre', o.full_name), field('Email', o.email), field('Teléfono', o.phone),
+    field('Urbanización', o.urbanization), field('Calle', o.street), field('Número', o.street_number),
+    field('Bloque', o.block), field('Piso', o.floor), field('Letra', o.letter), field('Comentarios', o.comments),
+    '', `Ver el evento: ${site()}eventos/${encodeURIComponent(String(eventId))}`,
+  ].filter(value => value !== null).join('\n');
   for (const r of recipients) {
     const reason = !r.email || !isEmail(r.email) ? 'recipient_missing' : !mailConfigured(settings, false) ? 'smtp_not_configured' : null;
     await conn.execute(`INSERT INTO public_event_notice_outbox
@@ -89,7 +103,7 @@ async function processQueue() {
         const settings = await getSettings();
         if (!mailConfigured(settings, false) || !isEmail(notice.recipient_email)) { state = 'needs_review'; reason = 'smtp_or_recipient_missing'; }
         else {
-          const result = await sendMail({ to: notice.recipient_email, subject: notice.subject, text: notice.body, settings });
+          const result = await sendMail({ to: notice.recipient_email, subject: notice.subject, text: notice.body, html: eventEmailHtml({ subject: notice.subject, text: notice.body }), settings });
           if (result.deliveries?.[0]?.status === 'accepted') { state = 'accepted'; reason = null; }
           else if (result.deliveries?.[0]?.status === 'rejected') { state = 'rejected'; reason = 'smtp_rejected'; }
         }

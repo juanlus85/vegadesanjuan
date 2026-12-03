@@ -1,3 +1,7 @@
+## Correos de reservas más claros
+
+Mantener los mensajes personalizados y los datos de la reserva, pero quitar encabezados técnicos y avisos redundantes. Ofrecer correo HTML adaptable con texto alternativo, asunto y estado claros, resumen ordenado, dirección completa, importe y enlace al evento. El editor admitirá formato sencillo sin HTML inseguro. Las instantáneas y los mecanismos de entrega y recuperación de la cola no cambian.
+
 ## Diagnóstico de pagos públicos
 
 La ficha mostrará el motivo de los rechazos controlados del servidor y permitirá actualizar la reserva junto al aviso de bloqueo. Mantener el bloqueo y la revisión de operaciones cuyo resultado no se ha confirmado; recordar que Bizum es el método y se necesita la referencia identificadora del movimiento.

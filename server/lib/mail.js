@@ -140,7 +140,7 @@ function deliveryResults(recipients, accepted, rejected) {
 }
 
 /** SMTP acceptance is not proof of delivery to the final inbox. No retries. */
-export async function sendMail({ to, subject, text, replyTo, settings: supplied }) {
+export async function sendMail({ to, subject, text, html, replyTo, settings: supplied }) {
   const settings = supplied || await getSettings();
   if (!mailConfigured(settings, false)) throw new Error('El correo SMTP no está configurado.');
   const recipients = Array.isArray(to) ? to : [to];
@@ -151,7 +151,7 @@ export async function sendMail({ to, subject, text, replyTo, settings: supplied 
   try {
     let info;
     try {
-      info = await transporter.sendMail({ from: settings.smtpFrom, to: recipients, replyTo, subject, text });
+      info = await transporter.sendMail({ from: settings.smtpFrom, to: recipients, replyTo, subject, text, ...(html ? { html } : {}) });
     } catch (error) {
       // A transport failure can occur after DATA; lack of confirmation is not proof of non-delivery.
       error.deliveries = deliveryResults(recipients, [], Array.isArray(error.rejected) ? error.rejected : []);

@@ -1,3 +1,8 @@
+## Solicitud: mejorar los correos de reservas
+
+- [x] Mostrar los correos de reserva pendiente y confirmada con un diseño claro adaptable a móviles, primero el texto personalizado y después los datos esenciales, sin frases técnicas innecesarias; mantener los datos de contacto, dirección, importes, pago y estado, y añadir un enlace al evento.
+- [x] Permitir formato sencillo en los mensajes personalizados desde administración, sin introducir HTML inseguro y conservando texto alternativo y la cola de avisos existente.
+
 ## Solicitud: bloqueo al confirmar pago de una reserva pública
 
 - [x] Cuando falle la confirmación de un pago, mostrar el motivo controlado que devuelve el servidor y facilitar la actualización y revisión de la reserva junto al bloqueo, sin desactivar las protecciones de resultados inciertos. Aclarar que «Bizum» no identifica por sí solo el movimiento bancario.

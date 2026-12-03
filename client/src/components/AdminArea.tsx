@@ -344,8 +344,22 @@ function AdminEventMessages({ eventId, userId, onSessionError }: { eventId: numb
   const [texts, setTexts] = useState<{ pendingText: string; confirmedText: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
+  type MessageField = 'pendingText' | 'confirmedText';
+  type Selection = { start: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] };
+  const textareas = useRef<Record<MessageField, HTMLTextAreaElement | null>>({ pendingText: null, confirmedText: null });
+  const selections = useRef<Partial<Record<MessageField, Selection>>>({});
+  const selectionToRestore = useRef<{ field: MessageField; selection: Selection } | null>(null);
+  const pointerSelection = useRef<{ field: MessageField; selection: Selection } | null>(null);
+  const [formatMessage, setFormatMessage] = useState('');
   const alive = useRef(true); const inFlight = useRef(false);
   useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useLayoutEffect(() => {
+    const pending = selectionToRestore.current;
+    if (!pending) return;
+    selectionToRestore.current = null;
+    textareas.current[pending.field]?.setSelectionRange(pending.selection.start, pending.selection.end, pending.selection.direction);
+    selections.current[pending.field] = pending.selection;
+  }, [texts]);
   const endpoint = `/api/admin/events/${encodeURIComponent(String(eventId))}/notification-settings`;
   const readTexts = useCallback(async () => {
     await assertAdminSession(userId);
@@ -391,13 +405,101 @@ function AdminEventMessages({ eventId, userId, onSessionError }: { eventId: numb
       }
     } finally { inFlight.current = false; if (alive.current) setBusy(false); }
   };
+  const rememberSelection = (field: MessageField, input: HTMLTextAreaElement) => {
+    selections.current[field] = { start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
+  };
+  const capturePointerSelection = (field: MessageField) => {
+    const input = textareas.current[field];
+    if (input && document.activeElement === input) {
+      rememberSelection(field, input);
+      pointerSelection.current = { field, selection: selections.current[field]! };
+    } else pointerSelection.current = null;
+  };
+  const applyFormat = (field: MessageField, format: 'bold' | 'italic' | 'bullet') => {
+    const input = textareas.current[field];
+    if (!input || !texts || busy) return;
+    const captured = pointerSelection.current?.field === field ? pointerSelection.current.selection : null;
+    pointerSelection.current = null;
+    if (!captured && document.activeElement === input) rememberSelection(field, input);
+    const text = texts[field];
+    const previous = captured || selections.current[field] || { start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
+    const start = Math.min(previous.start, text.length), end = Math.min(previous.end, text.length);
+    let nextText: string; let nextStart: number; let nextEnd: number;
+    if (format === 'bullet') {
+      const lineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
+      const lastSelected = end > start && text[end - 1] === '\n' ? end - 1 : end;
+      const nextBreak = text.indexOf('\n', lastSelected);
+      const lineEnd = nextBreak === -1 ? text.length : nextBreak;
+      let offset = lineStart;
+      const insertions: number[] = [];
+      const lines = text.slice(lineStart, lineEnd).split('\n').map(line => {
+        if (!line.startsWith('- ')) insertions.push(offset);
+        offset += line.length + 1;
+        return line.startsWith('- ') ? line : `- ${line}`;
+      });
+      nextText = text.slice(0, lineStart) + lines.join('\n') + text.slice(lineEnd);
+      const shifted = (position: number) => position + 2 * insertions.filter(insertion => insertion <= position).length;
+      nextStart = shifted(start); nextEnd = shifted(end);
+    } else {
+      const marker = format === 'bold' ? '**' : '*';
+      const selected = text.slice(start, end);
+      if (!selected) {
+        nextText = text.slice(0, start) + marker + marker + text.slice(end);
+        nextStart = nextEnd = start + marker.length;
+      } else {
+        let offset = start;
+        const parts = selected.split('\n').map(part => {
+          // Conservar el prefijo de una viñeta fuera del formato mantiene la lista válida.
+          const prefix = (offset === 0 || text[offset - 1] === '\n') && part.startsWith('- ') ? '- ' : '';
+          const body = part.slice(prefix.length);
+          offset += part.length + 1;
+          return { prefix, body, formatted: body ? `${prefix}${marker}${body}${marker}` : part };
+        });
+        const replacement = parts.map(part => part.formatted).join('\n');
+        nextText = text.slice(0, start) + replacement + text.slice(end);
+        nextStart = start + (parts[0].body ? parts[0].prefix.length + marker.length : 0);
+        nextEnd = start + replacement.length - (parts[parts.length - 1].body ? marker.length : 0);
+      }
+    }
+    // En móviles el foco se recupera durante el gesto, antes de actualizar React.
+    input.focus({ preventScroll: true });
+    if (nextText.length > 4000) {
+      input.setSelectionRange(start, end, previous.direction);
+      selections.current[field] = { start, end, direction: previous.direction };
+      setFormatMessage('No se puede aplicar el formato: superaría los 4000 caracteres.');
+      return;
+    }
+    const selection = { start: nextStart, end: nextEnd, direction: previous.direction };
+    selectionToRestore.current = { field, selection };
+    setFormatMessage('');
+    setTexts({ ...texts, [field]: nextText });
+  };
+  const messageField = (field: MessageField, label: string, id: string) => <div style={{ display: 'grid', gap: 7 }}>
+    <label htmlFor={id}>{label}</label>
+    <div className="pv-actions" role="group" aria-label={`Formato: ${label}`}>
+      {([['bold', 'Negrita'], ['italic', 'Cursiva'], ['bullet', 'Viñeta']] as const).map(([format, title]) => <button
+        key={format} type="button" className="pv-btn pv-btn--small pv-btn--secondary" style={{ minHeight: 44, minWidth: 44 }}
+        disabled={busy} aria-label={`${title}: ${label}`}
+        onPointerDown={e => { capturePointerSelection(field); e.preventDefault(); }}
+        onPointerCancel={() => { pointerSelection.current = null; }}
+        onTouchStart={() => { const input = textareas.current[field]; if (input && document.activeElement === input) capturePointerSelection(field); }}
+        onTouchCancel={() => { pointerSelection.current = null; }} onKeyDown={() => { pointerSelection.current = null; }}
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => applyFormat(field, format)}
+      >{title}</button>)}
+    </div>
+    <textarea id={id} ref={input => { textareas.current[field] = input; }} rows={4} maxLength={4000} value={texts?.[field] || ''} disabled={busy}
+      aria-describedby="event-messages-help" onSelect={e => rememberSelection(field, e.currentTarget)} onBlur={e => rememberSelection(field, e.currentTarget)}
+      onChange={e => { if (texts) { rememberSelection(field, e.currentTarget); setTexts({ ...texts, [field]: e.target.value }); setFormatMessage(''); } }} />
+  </div>;
   return <section aria-labelledby="event-messages-title" style={{ marginTop: 24 }}>
     <h3 id="event-messages-title">Mensajes de correo</h3>
-    <p className="pv-note">Estos textos se añaden a la información obligatoria de los correos existentes para pedidos pendientes y confirmados. Usa texto plano, sin HTML, de hasta 4000 caracteres por mensaje. Su configuración no garantiza la entrega del correo.</p>
+    <p id="event-messages-help" className="pv-note">Se añaden al correo del pedido (máximo 4000 caracteres cada uno). Selecciona texto o coloca el cursor y usa los botones. También puedes escribir **negrita**, *cursiva* o «- » al inicio de una línea. Se respetan los saltos de línea; no uses HTML. Esto no garantiza la entrega.</p>
     {message && <Notice kind={message.kind}>{message.text}</Notice>}
     {texts === null ? <>{busy ? <p className="pv-note" role="status">Cargando mensajes…</p> : <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={() => void load()}>Cargar mensajes</button>}</> : <form className="pv-form" onSubmit={save}>
-      <label>Mensaje para pedido pendiente<textarea rows={4} maxLength={4000} value={texts.pendingText} disabled={busy} onChange={e => setTexts({ ...texts, pendingText: e.target.value })} /></label>
-      <label>Mensaje para pedido confirmado<textarea rows={4} maxLength={4000} value={texts.confirmedText} disabled={busy} onChange={e => setTexts({ ...texts, confirmedText: e.target.value })} /></label>
+      {messageField('pendingText', 'Mensaje para pedido pendiente', 'event-message-pending')}
+      {messageField('confirmedText', 'Mensaje para pedido confirmado', 'event-message-confirmed')}
+      {formatMessage && <p className="pv-note" role="status">{formatMessage}</p>}
       <button type="submit" className="pv-btn pv-btn--secondary" disabled={busy}>{busy ? 'Guardando mensajes…' : 'Guardar mensajes de correo'}</button>
     </form>}
   </section>;
