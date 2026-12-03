@@ -1,8 +1,8 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.22**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.23**; la versión y la fecha de compilación se muestran en el panel.
 
-El CSV de reservas incluye los datos de domicilio disponibles. La tabla de reservas muestra el domicilio disponible y permite registrar o corregir la entrega. En reservas públicas se puede corregir el domicilio desde la ficha.
+El CSV de reservas incluye los datos de domicilio disponibles. El panel adapta el ancho de los eventos y agrupa la tabla de reservas para facilitar su consulta en ordenador y móvil. La tabla muestra el domicilio disponible y permite registrar o corregir la entrega. En reservas públicas se puede corregir el domicilio desde la ficha.
 
 En Administración → Eventos, «Reservas y asistentes» muestra el resumen de pedidos vigentes, una tabla consolidada filtrable y exportable y el acceso a sus detalles, justificantes, comprobación individual de pagos y entrega de entradas. Los pedidos públicos indican condición de socio declarada; los históricos sin desglose se muestran como desconocidos. Las confirmaciones de asistencia no son reservas.
 

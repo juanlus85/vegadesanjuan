@@ -1,3 +1,8 @@
+## Solicitud: mejorar el diseño del panel de eventos
+
+- [x] Las tarjetas de eventos aprovechan el ancho disponible y se adaptan a pantallas grandes y móviles.
+- [x] El listado de reservas agrupa los campos y permite consultar datos y acciones sin tener que recorrer una tabla muy ancha; se adapta a móviles y conserva filtros, resumen, CSV, detalles, comprobantes y controles de pago y entrega.
+
 ## Solicitud: mejorar los correos de reservas
 
 - [x] Mostrar los correos de reserva pendiente y confirmada con un diseño claro adaptable a móviles, primero el texto personalizado y después los datos esenciales, sin frases técnicas innecesarias; mantener los datos de contacto, dirección, importes, pago y estado, y añadir un enlace al evento.

@@ -1,3 +1,7 @@
+## Panel de eventos y reservas más cómodo
+
+Las tarjetas administrativas de eventos aprovechan el ancho disponible y se adaptan cuando hay varios eventos. El listado de reservas agrupa los datos en columnas compactas y se adapta al móvil sin exigir el desplazamiento horizontal de una tabla ancha; mantiene visibles las acciones de entrega y el acceso al detalle. Se conservan filtros, resumen, CSV, información disponible, comprobantes y las protecciones y reglas existentes de pagos y entregas.
+
 ## Correos de reservas más claros
 
 Mantener los mensajes personalizados y los datos de la reserva, pero quitar encabezados técnicos y avisos redundantes. Ofrecer correo HTML adaptable con texto alternativo, asunto y estado claros, resumen ordenado, dirección completa, importe y enlace al evento. El editor admitirá formato sencillo sin HTML inseguro. Las instantáneas y los mecanismos de entrega y recuperación de la cola no cambian.

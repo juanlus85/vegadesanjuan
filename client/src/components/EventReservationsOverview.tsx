@@ -561,12 +561,44 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
       <div className="pv-reservations__list-head"><p className="pv-note" role="status">{filtered.length} de {result?.rows.length} pedidos coinciden con los filtros, incluidos los no vigentes.</p><button type="button" className="pv-btn pv-btn--secondary" onClick={() => void download()} disabled={exporting || !filtered.length}>{exporting ? 'Comprobando sesión…' : 'Exportar todos los resultados filtrados a CSV'}</button></div>
       <p className="pv-note">El CSV incluye nombres y direcciones: restringe su acceso y conservación. Los domicilios familiares se exportan como texto completo cuando no hay desglose. No incluye correos, teléfonos ni referencias bancarias.</p>
       {exportError && <div className="pv-notice pv-notice--error" role="alert">{exportError}</div>}
-      {filtered.length === 0 ? <div className="pv-empty"><strong>No hay pedidos para estos filtros.</strong><p>Prueba otros filtros o actualiza la información.</p></div> : <div className="pv-reservations__scroll" tabIndex={0} role="region" aria-label="Tabla de pedidos; desplázate horizontalmente para ver todas las columnas">
-        <table className="pv-reservations__table"><caption>Todos los pedidos filtrados del evento</caption><thead><tr><th scope="col">Origen e ID</th><th scope="col">Nombre</th><th scope="col">Contacto</th><th scope="col">Dirección</th><th scope="col">Condición y cantidad</th><th scope="col">Adultos / niños</th><th scope="col">Invitados</th><th scope="col">Total</th><th scope="col">Importe</th><th scope="col">Estado</th><th scope="col">Entrega</th><th scope="col">Comprobante público</th><th scope="col">Pago</th><th scope="col">Acción</th></tr></thead><tbody>{filtered.map(row => <tr key={`${row.origin}:${row.id}`}>
-          <td>{row.origin === 'member' ? 'Familiar' : 'Público'} #{row.id}</td><td>{row.name}</td><td>{row.phone || '—'}{row.email && <small>{row.email}</small>}</td><td>{row.address || 'No disponible o no indicada'}{row.origin === 'member' && <small>Dirección registrada de la familia</small>}</td><td>{conditionLabels[row.condition]}: {row.memberQty}</td>
-          <td>{row.adultQty === null || row.childQty === null ? <>Desconocido ({row.memberQty} sin desglose){row.breakdownReview && <small> Datos contradictorios: revisar</small>}</> : <>{row.adultQty} adultos · {row.childQty} niños</>}</td>
-          <td>{row.guestQty}</td><td>{row.totalQty}</td><td>{money(row.amountCents)}</td><td>{statusLabels[row.status]}{!row.occupies && <small> No vigente / no ocupa</small>}</td><td>{deliveryLabels[row.delivery]}</td><td>{row.proof === null ? 'No aplica' : row.proof ? 'Consta' : 'No consta'}</td><td>{row.method}</td>
-          <td><div className="pv-actions" style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+      {filtered.length === 0 ? <div className="pv-empty"><strong>No hay pedidos para estos filtros.</strong><p>Prueba otros filtros o actualiza la información.</p></div> : <div className="pv-reservations__scroll" tabIndex={0} role="region" aria-label="Tabla de pedidos filtrados">
+        <table className="pv-reservations__table" role="table">
+          <caption>Todos los pedidos filtrados del evento</caption>
+          <colgroup><col className="pv-reservations__col-reservation" /><col className="pv-reservations__col-contact" /><col className="pv-reservations__col-tickets" /><col className="pv-reservations__col-payment" /><col className="pv-reservations__col-delivery" /><col className="pv-reservations__col-actions" /></colgroup>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Reserva</th><th scope="col" role="columnheader">Contacto y dirección</th><th scope="col" role="columnheader">Entradas</th><th scope="col" role="columnheader">Pago</th><th scope="col" role="columnheader">Entrega</th><th scope="col" role="columnheader">Acciones</th></tr></thead>
+          <tbody role="rowgroup">{filtered.map(row => <tr role="row" key={`${row.origin}:${row.id}`}>
+          <td role="cell" className="pv-reservations__reservation">
+            <span className="pv-reservations__mobile-label" aria-hidden="true">Reserva</span>
+            <strong>{row.name}</strong><div>{row.origin === 'member' ? 'Familiar' : 'Público'} #{row.id}</div>
+          </td>
+          <td role="cell" className="pv-reservations__contact">
+            <span className="pv-reservations__mobile-label" aria-hidden="true">Contacto y dirección</span>
+            <div className="pv-reservations__fields">
+              <div><span className="pv-reservations__field-label">Teléfono: </span>{row.phone || '—'}</div>
+              {row.email && <div><span className="pv-reservations__field-label">Correo: </span>{row.email}</div>}
+              <div><span className="pv-reservations__field-label">Dirección: </span>{row.address || 'No disponible o no indicada'}{row.origin === 'member' && <small>Dirección registrada de la familia</small>}</div>
+            </div>
+          </td>
+          <td role="cell" className="pv-reservations__tickets">
+            <span className="pv-reservations__mobile-label" aria-hidden="true">Entradas</span>
+            <div className="pv-reservations__fields">
+              <div><span className="pv-reservations__field-label">Condición: </span>{conditionLabels[row.condition]}: {row.memberQty}</div>
+              <div><span className="pv-reservations__field-label">Adultos / niños: </span>{row.adultQty === null || row.childQty === null ? <>Desconocido ({row.memberQty} sin desglose){row.breakdownReview && <small>Datos contradictorios: revisar</small>}</> : <>{row.adultQty} adultos · {row.childQty} niños</>}</div>
+              <div><span className="pv-reservations__field-label">Invitados: </span>{row.guestQty}</div>
+              <div><span className="pv-reservations__field-label">Total: </span>{row.totalQty}</div>
+            </div>
+          </td>
+          <td role="cell" className="pv-reservations__payment">
+            <span className="pv-reservations__mobile-label" aria-hidden="true">Pago</span>
+            <div className="pv-reservations__fields">
+              <div><span className="pv-reservations__field-label">Importe: </span>{money(row.amountCents)}</div>
+              <div><span className="pv-reservations__field-label">Estado: </span>{statusLabels[row.status]}{!row.occupies && <small>No vigente / no ocupa</small>}</div>
+              <div><span className="pv-reservations__field-label">Método: </span>{row.method}</div>
+              <div><span className="pv-reservations__field-label">Comprobante público: </span>{row.proof === null ? 'No aplica' : row.proof ? 'Consta' : 'No consta'}</div>
+            </div>
+          </td>
+          <td role="cell" className="pv-reservations__delivery"><span className="pv-reservations__mobile-label" aria-hidden="true">Entrega</span>{deliveryLabels[row.delivery]}</td>
+          <td role="cell" className="pv-reservations__actions"><span className="pv-reservations__mobile-label" aria-hidden="true">Acciones</span><div className="pv-actions pv-reservations__action-list">
             <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Ver detalles del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`} onClick={() => row.origin === 'member' ? onOpenMember(row.id) : onOpenPublic(row.id)}>Ver detalles</button>
             {row.origin === 'public' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Editar dirección del pedido público ${row.id}`} onClick={() => onOpenPublic(row.id)}>Editar dirección</button>}
             {row.status === 'paid' && row.delivery !== 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || !(row.delivery === 'unmarked' || (row.origin === 'member' && row.delivery === 'no-record')) || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? void changePublicDelivery(row, true) : onMemberDelivery(row.id, true)} aria-label={`Entregar entradas del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Entregar entradas</button>}

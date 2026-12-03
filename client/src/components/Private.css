@@ -117,3 +117,11 @@
 .pv-slug-help { color: #536e65; font-size: 11px; line-height: 1.5; }
 .pv-slug-error { color: #9d5149; font-size: 12px; }
 .pv-slug-field .pv-note { overflow-wrap: anywhere; }
+
+/* La cuadrícula de administración aprovecha el ancho sin afectar a la de socios. */
+.pv-event-grid:has(> .pv-event-card > .pv-event-admin-status) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+}
+@media (max-width: 600px) {
+  .pv-event-grid:has(> .pv-event-card > .pv-event-admin-status) { grid-template-columns: 1fr; }
+}
