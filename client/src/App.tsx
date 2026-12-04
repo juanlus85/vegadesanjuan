@@ -131,7 +131,7 @@ function Footer() {
       <div className="footer-column"><h3>Hablemos</h3><Link to="/contacto">Contacto</Link><a href={contactMailto(contactEmail)}>{contactEmail}</a><Link to="/acceso">Acceso socios</Link></div>
       <div className="footer-column"><h3>Síguenos</h3><a href="https://www.instagram.com/avvvegadesanjuan/" target="_blank" rel="noopener noreferrer">Instagram <ArrowUpRight size={14} /></a><a href="https://www.facebook.com/vegadesanjuan/" target="_blank" rel="noopener noreferrer">Facebook <ArrowUpRight size={14} /></a></div>
     </div>
-    <div className="wrap footer-bottom"><span>© {new Date().getFullYear()} Asociación de Vecinos Vega de San Juan. Todos los derechos reservados.</span><BuildInfo /></div>
+    <div className="wrap footer-bottom"><span>© {new Date().getFullYear()} Asociación de Vecinos Vega de San Juan. Todos los derechos reservados.</span><div className="footer-meta"><BuildInfo /><span className="footer-credit">Web desarrollada por Juan Luis Blanco Guzmán</span></div></div>
   </footer>;
 }
 

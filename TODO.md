@@ -1,3 +1,7 @@
+## Solicitud: autoría en el pie
+
+- [x] Mostrar en letra muy pequeña «Web desarrollada por Juan Luis Blanco Guzmán» junto a la versión del pie de página.
+
 ## Solicitud: ampliar la imagen del evento
 
 - [x] Permitir pulsar la imagen de la ficha del evento para verla más grande en una ventana emergente, adaptable a móvil y con cierre accesible.

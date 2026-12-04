@@ -1,3 +1,7 @@
+## Autoría en el pie
+
+Añadir junto a la versión del pie público el texto «Web desarrollada por Juan Luis Blanco Guzmán» en tamaño muy pequeño, manteniendo la versión y fecha visibles también en móvil.
+
 ## Ampliar imagen de actividad
 
 En la ficha pública, al pulsar la imagen del evento se abre una ventana emergente con la imagen ampliada y proporcionada a la pantalla, tanto en móvil como en ordenador. Permitir cerrarla con el botón, Escape o pulsando fuera. No mostrar el control si el evento no tiene imagen.

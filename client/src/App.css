@@ -137,6 +137,8 @@ h2 em { color: #008f7b; }
 .footer-column a:hover { color: white; text-decoration: underline; }
 .footer-bottom { border-top: 1px solid rgba(255,255,255,.18); min-height: 65px; display: flex; align-items: center; justify-content: space-between; gap: 20px; color: #9dbbb5; font-size: 10px; }
 .build-info { white-space: nowrap; }
+.footer-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.footer-credit { font-size: 9px; line-height: 1.4; }
 .inner-hero { padding: 110px 0 115px; background: #e8f5ed; }
 .inner-hero h1, .form-intro h1 { color: #0b4358; font-size: clamp(53px, 6vw, 82px); line-height: 1.03; }
 .inner-hero h1 em, .form-intro h1 em { color: #008b78; }
@@ -280,6 +282,7 @@ h2 em { color: #008f7b; }
   .footer-about { grid-column: 1 / -1; }
   .footer-column:last-child { grid-column: 1 / -1; }
   .footer-bottom { padding-block: 20px; flex-direction: column; align-items: flex-start; line-height: 1.5; }
+  .footer-meta { align-items: flex-start; }
   .inner-hero { padding: 80px 0; }
   .inner-hero h1, .form-intro h1 { font-size: clamp(50px, 12vw, 68px); }
   .simple-cta .wrap { align-items: flex-start; flex-direction: column; }
