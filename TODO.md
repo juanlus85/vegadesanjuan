@@ -1,3 +1,7 @@
+## Solicitud: destacar la agenda de actividades
+
+- [x] Mostrar la agenda de actividades futuras más arriba y con mayor tamaño y protagonismo; conservar el contenido existente y adaptar la presentación a móvil.
+
 ## Solicitud: retirar dos mensajes técnicos
 
 - [x] Quitar del paso de comprobante el texto sobre operaciones separadas y el texto sobre el identificador de recuperación; mantener el funcionamiento y los avisos de error.

@@ -154,14 +154,12 @@ function EventList() {
     }).catch(() => { if (mounted) setStatus('error'); });
     return () => { mounted = false; };
   }, []);
-  const hasPublicBooking = (event: Event) => event.public_cartero === true || event.public_cartero === 1 || event.public_cartero === '1';
-  const visibleEvents = [...events.filter(hasPublicBooking), ...events.filter(event => !hasPublicBooking(event))].slice(0, 3);
   return <div className="agenda" aria-live="polite">
     <div className="agenda-heading"><span><CalendarDays size={19} /> Agenda vecinal</span><Link to="/acceso">Área de socios <ArrowUpRight size={16} /></Link></div>
     {status === 'loading' && <p>Cargando próximas actividades…</p>}
     {status === 'error' && <p>La agenda no está disponible en este momento. Puedes consultarnos para saber más.</p>}
     {status === 'loaded' && events.length === 0 && <p>Aún no hay próximas actividades publicadas. ¡Vuelve pronto!</p>}
-    {status === 'loaded' && visibleEvents.map(event => event.id && <Link className="event-row" key={event.id} to={`/eventos/${isEventSlug(event.slug) ? event.slug : event.id}`}><EventImage src={`/api/public/events/${event.id}/image`} className="event-row-image" /><div><strong>{event.title || 'Actividad de la asociación'}</strong><span>{eventDate(event.startsAt || event.starts_at)}{event.location ? ` · ${event.location}` : ''}</span><span>Ver detalles</span></div><ArrowUpRight size={18} aria-hidden="true" /></Link>)}
+    {status === 'loaded' && events.length > 0 && <div className="agenda-events">{events.map(event => event.id && <Link className="event-row" key={event.id} to={`/eventos/${isEventSlug(event.slug) ? event.slug : event.id}`}><EventImage src={`/api/public/events/${event.id}/image`} className="event-row-image" /><div><strong>{event.title || 'Actividad de la asociación'}</strong><span><CalendarDays size={17} aria-hidden="true" /> {eventDate(event.startsAt || event.starts_at)}</span>{event.location && <span><MapPin size={17} aria-hidden="true" /> {event.location}</span>}<span className="event-row-link">Ver detalles <ArrowUpRight size={17} aria-hidden="true" /></span></div></Link>)}</div>}
   </div>;
 }
 
@@ -178,6 +176,7 @@ function Home() {
       <a className="hero-scroll" href="#bienvenida" aria-label="Descubrir la asociación"><ArrowDown size={19} /></a>
     </section>
     <div className="ribbon"><div className="wrap ribbon-inner"><span>DE AQUÍ, PARA TODOS</span><span className="ribbon-rule" /><p>Un lugar se convierte en barrio cuando lo compartimos.</p><span className="ribbon-symbol">✳</span></div></div>
+    <section className="activities-section section-pad" id="actividades"><div className="wrap"><div className="activities-intro"><div><SectionLabel>LA VIDA DEL BARRIO</SectionLabel><h2>Próximas <em>actividades.</em></h2><p>Momentos para encontrarnos, disfrutar en familia y hacer comunidad. Porque el barrio también se vive juntos.</p></div><Link className="underlined-link" to="/contacto">¿Tienes una idea? Cuéntanosla <ArrowUpRight size={18} /></Link></div><EventList /></div></section>
     <section className="intro-section section-pad" id="bienvenida"><div className="wrap intro-grid">
       <div><SectionLabel>HOLA, VECINDAD</SectionLabel><h2>La vida es mejor<br /><em>cuando es en común.</em></h2></div>
       <div className="intro-body"><p className="lead">Somos personas que creemos en el poder de un barrio unido.</p><p>Desde abril de 2011, trabajamos por el bienestar de nuestro entorno en San Juan de Aznalfarache. Escuchamos, proponemos y compartimos lo que nos importa: un barrio en el que vivir mejor.</p><Link className="underlined-link" to="/asociacion">Conoce nuestra historia <ArrowUpRight size={18} /></Link></div>
@@ -188,7 +187,6 @@ function Home() {
       <article className="value-card"><span className="value-icon"><HeartHandshake /></span><span className="value-number">03 / CUIDARNOS</span><h3>Siempre cerca.</h3><p>Colaboramos de forma solidaria, porque una comunidad fuerte cuida de las personas.</p></article>
     </div></section>
     <section className="neighbourhood-section section-pad" id="barrios"><div className="wrap neighbourhood-grid"><div><SectionLabel>NUESTRO ENTORNO</SectionLabel><h2>Distintas calles.<br /><em>Un mismo barrio.</em></h2><p className="lead">Compartimos mucho más que un lugar en el mapa.</p><p>La asociación reúne a vecinas y vecinos de estas urbanizaciones de San Juan de Aznalfarache:</p><Link className="underlined-link" to="/contacto">Ponte en contacto <ArrowUpRight size={18} /></Link></div><div className="neighbourhood-list"><div className="list-top"><MapPin size={20} /><span>VEGA DE SAN JUAN</span><span>SEVILLA</span></div>{neighbourhoods.map((name, index) => <div className="neighbourhood-item" key={name}><span>{String(index + 1).padStart(2, '0')}</span><strong>{name}</strong><ArrowUpRight size={17} /></div>)}</div></div></section>
-    <section className="activities-section section-pad" id="actividades"><div className="wrap activities-grid"><div><SectionLabel>LA VIDA DEL BARRIO</SectionLabel><h2>Siempre hay algo<br /><em>que nos acerca.</em></h2><p>Momentos para encontrarnos, disfrutar en familia y hacer comunidad. Porque el barrio también se vive juntos.</p><Link className="underlined-link" to="/contacto">¿Tienes una idea? Cuéntanosla <ArrowUpRight size={18} /></Link></div><EventList /></div></section>
     <section className="join-section"><div className="wrap join-inner"><div><SectionLabel>HAZTE DE AQUÍ</SectionLabel><h2>Tu casa también<br /><em>forma parte.</em></h2><p>Una asociación la hacemos entre todas las personas que la forman. Súmate y ayudemos a que nuestro barrio siga creciendo.</p><Link className="button button-light" to="/alta">Hazte socio <ArrowRight size={18} /></Link></div><div className="fee-card"><span>CUOTA POR VIVIENDA</span><div className="fee-price">20 <span>€</span></div><p>al año / por unidad familiar</p><div className="fee-line" /><small /></div></div></section>
     <section className="bottom-cta"><div className="wrap bottom-inner"><div><SectionLabel>ESTAMOS CERCA</SectionLabel><h2>¿Hablamos, vecino?</h2><p>Una pregunta, una propuesta o simplemente un hola. Estamos aquí.</p></div><Link className="round-arrow" to="/contacto" aria-label="Ir a contacto"><ArrowUpRight size={30} /></Link></div></section>
   </PublicLayout>;

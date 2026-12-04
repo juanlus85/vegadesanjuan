@@ -1,3 +1,7 @@
+## Actividades futuras más visibles
+
+Situar la sección de actividades antes de los demás contenidos informativos de portada. Dar prioridad a la agenda de próximas actividades con tarjetas más grandes, imagen cuando exista, fecha, lugar y enlace al detalle, adaptadas a móvil. Conservar el contenido informativo del barrio y no inventar un histórico que no existe en esta web. La agenda usa los eventos publicados próximos ya servidos por la API.
+
 ## Simplificación del paso de comprobante
 
 Retirar los dos mensajes técnicos indicados del paso de comprobante de la reserva pública, manteniendo intactas la subida, la recuperación y los avisos cuando se produce un error.
