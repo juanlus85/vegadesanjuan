@@ -1,3 +1,8 @@
+## Solicitud: alinear el número de la calle
+
+- [x] Evitar que el campo «Número» quede estirado o desalineado al seleccionar «Otra calle», manteniendo su tamaño normal en ordenador y móvil.
+- [x] Al seleccionar «Otra» en urbanización, no pedir otro nombre y guardar la selección como «Otra».
+
 ## Solicitud: desplegables de domicilio para eventos
 
 - [x] En el formulario de inscripción pública a eventos, ofrecer un desplegable de urbanizaciones que incluya «Otra», y un desplegable de calles que permita escribir el nombre si no figura en la lista. Mantener el domicilio en el pedido, correo, resumen y CSV.

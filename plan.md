@@ -1,6 +1,10 @@
+## Alineación del número de la calle
+
+Evitar que los campos vecinos se estiren al seleccionar otra calle; mantener el número alineado arriba y con la misma altura, también en móvil. En urbanización, seleccionar «Otra» sin solicitar otro nombre y guardar «Otra», conservando los demás datos del formulario.
+
 ## Dirección en la inscripción pública a eventos
 
-Ofrecer las urbanizaciones y calles ya utilizadas en el alta, con opción «Otra»: en urbanización se puede indicar otro nombre o dejar «Otra», y en calle se puede escribir un nombre no listado. Guardar la dirección como texto real en los campos existentes y conservar recuperación, validación, correos y CSV, sin modificar reservas existentes. Adaptar los controles a móvil.
+Ofrecer las urbanizaciones y calles ya utilizadas en el alta, con opción «Otra»: en urbanización se guarda «Otra» sin pedir otro nombre, y en calle se puede escribir un nombre no listado. Guardar la dirección como texto real en los campos existentes y conservar recuperación, validación, correos y CSV, sin modificar reservas existentes. Adaptar los controles a móvil.
 
 ## Autoría en el pie
 
