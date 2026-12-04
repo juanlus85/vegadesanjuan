@@ -1,3 +1,7 @@
+## Solicitud: retirar dos mensajes técnicos
+
+- [x] Quitar del paso de comprobante el texto sobre operaciones separadas y el texto sobre el identificador de recuperación; mantener el funcionamiento y los avisos de error.
+
 ## Solicitud: aviso de comprobante
 
 - [x] En la segunda pantalla, remarcar que para confirmar las entradas es imprescindible aportar el comprobante de pago; si no puede enviarse en el momento, enviarlo a info@vegadesanjuan.es. Tras su comprobación se confirmará la reserva y hasta entonces los tickets no están garantizados.

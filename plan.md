@@ -1,3 +1,7 @@
+## Simplificación del paso de comprobante
+
+Retirar los dos mensajes técnicos indicados del paso de comprobante de la reserva pública, manteniendo intactas la subida, la recuperación y los avisos cuando se produce un error.
+
 ## Aviso de comprobante de reserva
 
 En la segunda pantalla del Cartero Real, destacar que para confirmar las entradas es imprescindible aportar el comprobante; si no se adjunta en ese momento, puede enviarse a info@vegadesanjuan.es. La asociación confirma tras comprobarlo y las entradas no están garantizadas hasta entonces. No alterar la lógica de subida ni el estado de la reserva.
