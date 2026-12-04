@@ -20,8 +20,9 @@
 .cartero-quantities--member { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cartero-page label { display: grid; gap: .4rem; font-weight: 650; font-size: .93rem; }
 .cartero-quantities label { align-content: end; }
-.cartero-page input:not([type='radio']), .cartero-page textarea { box-sizing: border-box; width: 100%; border: 1px solid #aabdb2; background: #fff; color: #1c3029; border-radius: 8px; padding: .75rem; font: inherit; font-weight: 400; }
-.cartero-page input:focus-visible, .cartero-page textarea:focus-visible, .cartero-page button:focus-visible { outline: 3px solid #d9934f; outline-offset: 2px; }
+.cartero-address-field { display: grid; align-content: start; gap: 1rem; min-width: 0; }
+.cartero-page input:not([type='radio']), .cartero-page select, .cartero-page textarea { box-sizing: border-box; min-width: 0; width: 100%; border: 1px solid #aabdb2; background: #fff; color: #1c3029; border-radius: 8px; padding: .75rem; font: inherit; font-weight: 400; }
+.cartero-page input:focus-visible, .cartero-page select:focus-visible, .cartero-page textarea:focus-visible, .cartero-page button:focus-visible { outline: 3px solid #d9934f; outline-offset: 2px; }
 .cartero-page fieldset { border: 0; padding: 0; margin: 0; }
 .cartero-page legend { font-weight: 700; margin-bottom: .65rem; }
 .cartero-page label.cartero-radio { display: inline-flex; align-items: center; gap: .45rem; margin: 0 1.25rem .45rem 0; font-weight: 500; }

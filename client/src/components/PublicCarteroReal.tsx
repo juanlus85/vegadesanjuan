@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { STREETS, URBANIZATIONS } from './RegistrationAddress';
 import './PublicCarteroReal.css';
 
 type EventInfo = { id: number; title: string; location: string; startsAt: string; transferAllowed: boolean; bizumAllowed: boolean; transferDestination: string | null; bizumDestination: string | null };
@@ -10,6 +11,7 @@ type StatusCheck = 'checking' | 'verified' | 'unavailable';
 const STORAGE_KEY = 'public-cartero-real-intent-v1';
 const blank: FormFields = { declaredMember: '', adultQty: 0, childQty: 0, guestQty: 0, name: '', email: '', phone: '', urbanization: '', street: '', number: '', block: '', floor: '', letter: '', comments: '', paymentMethod: '' };
 const associationIban = 'ES22 0081 0265 9800 0147 6850';
+const otherOption = '__otra__';
 const price = (cents: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(cents / 100);
 const eventDate = (value: string) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.slice(0,10).split('-').reverse().join('/')}${value.slice(11) === '00:00:00' ? ' · hora pendiente de confirmar' : ` · ${value.slice(11,16)}`}` : 'Fecha pendiente de confirmar';
 function savedIntent(): Saved | null {
@@ -62,6 +64,8 @@ export default function PublicCarteroReal() {
   const [eventError, setEventError] = useState('');
   const [loading, setLoading] = useState(true);
   const [fields, setFields] = useState<FormFields>(blank);
+  const [otherUrbanizationSelected, setOtherUrbanizationSelected] = useState(false);
+  const [otherStreetSelected, setOtherStreetSelected] = useState(false);
   const [saved, setSaved] = useState<Saved | null>(() => savedIntent());
   const [statusCheck, setStatusCheck] = useState<StatusCheck>('checking');
   const [file, setFile] = useState<File | null>(null);
@@ -112,6 +116,8 @@ export default function PublicCarteroReal() {
     return () => { controller.abort(); statusGeneration.current++; };
   }, []);
   const set = <K extends keyof FormFields>(key: K, value: FormFields[K]) => setFields(previous => ({ ...previous, [key]: value }));
+  const otherUrbanization = otherUrbanizationSelected || (!!fields.urbanization && !(URBANIZATIONS as readonly string[]).includes(fields.urbanization));
+  const otherStreet = otherStreetSelected || (!!fields.street && !(STREETS as readonly string[]).includes(fields.street));
   const guestQty = fields.declaredMember === 'yes' ? fields.guestQty : 0;
   const estimated = (fields.adultQty + fields.childQty) * (fields.declaredMember === 'yes' ? 250 : 400) + guestQty * 400;
 
@@ -156,11 +162,12 @@ export default function PublicCarteroReal() {
     const count = fields.adultQty + fields.childQty + guestQty;
     if (!fields.declaredMember || !fields.paymentMethod || count < 1) { setError('Indica si declaras ser socio, al menos una persona y un método de pago.'); return; }
     if (![fields.adultQty, fields.childQty, guestQty].every(n => Number.isInteger(n) && n >= 0 && n <= 20) || count > 20) { setError('Puedes solicitar como máximo 20 entradas en total.'); return; }
+    if (!fields.street.trim()) { setError('Indica el nombre de la calle.'); return; }
     const destination = fields.paymentMethod === 'transfer' ? event.transferDestination : event.bizumDestination;
     if (!destination || (fields.paymentMethod === 'transfer' ? !event.transferAllowed : !event.bizumAllowed)) { setError('El destino no está disponible; actualiza el evento.'); return; }
     try {
       if (!window.isSecureContext || !crypto.randomUUID || !crypto.getRandomValues) throw new Error('Se necesita una conexión segura y un navegador compatible.');
-      const body: Payload = { ...fields, guestQty, requestKey: crypto.randomUUID(), eventId: event.id, expectedStartsAt: event.startsAt,
+      const body: Payload = { ...fields, urbanization: otherUrbanization && !fields.urbanization.trim() ? 'Otra' : fields.urbanization, guestQty, requestKey: crypto.randomUUID(), eventId: event.id, expectedStartsAt: event.startsAt,
         expectedPaymentDestination: destination, declaredMember: fields.declaredMember === 'yes', paymentMethod: fields.paymentMethod };
       const item: Saved = { token: secret(), body, postAttempted: false };
       // Guardar antes de red; reserve marca el intento antes de llamar a fetch.
@@ -241,8 +248,8 @@ export default function PublicCarteroReal() {
           <label>Nombre y apellidos<input required maxLength={160} autoComplete="name" value={fields.name} onChange={e => set('name',e.target.value)} /></label>
           <label>Correo electrónico<input required type="email" maxLength={254} autoComplete="email" value={fields.email} onChange={e => set('email',e.target.value)} /></label>
           <label>Teléfono<input required type="tel" maxLength={40} autoComplete="tel" value={fields.phone} onChange={e => set('phone',e.target.value)} /></label>
-          <label>Urbanización<input required maxLength={160} value={fields.urbanization} onChange={e => set('urbanization',e.target.value)} /></label>
-          <label>Calle<input required maxLength={160} value={fields.street} onChange={e => set('street',e.target.value)} /></label>
+          <div className="cartero-address-field"><label>Urbanización<select required value={otherUrbanization ? otherOption : fields.urbanization} onChange={e => { const other = e.target.value === otherOption; setOtherUrbanizationSelected(other); set('urbanization', other ? '' : e.target.value); }}><option value="">Selecciona una urbanización</option>{URBANIZATIONS.map(option => <option key={option} value={option}>{option}</option>)}<option value={otherOption}>Otra</option></select></label>{otherUrbanization && <label>Nombre de la urbanización (opcional)<input maxLength={160} value={fields.urbanization} onChange={e => set('urbanization',e.target.value)} /></label>}</div>
+          <div className="cartero-address-field"><label>Calle<select required value={otherStreet ? otherOption : fields.street} onChange={e => { const other = e.target.value === otherOption; setOtherStreetSelected(other); set('street', other ? '' : e.target.value); }}><option value="">Selecciona una calle</option>{STREETS.map(option => <option key={option} value={option}>{option}</option>)}<option value={otherOption}>Otra calle</option></select></label>{otherStreet && <label>Nombre de la calle<input required maxLength={160} value={fields.street} onChange={e => set('street',e.target.value)} /></label>}</div>
           <label>Número<input required maxLength={40} value={fields.number} onChange={e => set('number',e.target.value)} /></label>
           <label>Bloque (opcional)<input maxLength={40} value={fields.block} onChange={e => set('block',e.target.value)} /></label>
           <label>Piso (opcional)<input maxLength={40} value={fields.floor} onChange={e => set('floor',e.target.value)} /></label>

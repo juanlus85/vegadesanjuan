@@ -1,3 +1,7 @@
+## Solicitud: desplegables de domicilio para eventos
+
+- [x] En el formulario de inscripción pública a eventos, ofrecer un desplegable de urbanizaciones que incluya «Otra», y un desplegable de calles que permita escribir el nombre si no figura en la lista. Mantener el domicilio en el pedido, correo, resumen y CSV.
+
 ## Solicitud: autoría en el pie
 
 - [x] Mostrar en letra muy pequeña «Web desarrollada por Juan Luis Blanco Guzmán» junto a la versión del pie de página.

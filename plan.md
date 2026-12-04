@@ -1,3 +1,7 @@
+## Dirección en la inscripción pública a eventos
+
+Ofrecer las urbanizaciones y calles ya utilizadas en el alta, con opción «Otra»: en urbanización se puede indicar otro nombre o dejar «Otra», y en calle se puede escribir un nombre no listado. Guardar la dirección como texto real en los campos existentes y conservar recuperación, validación, correos y CSV, sin modificar reservas existentes. Adaptar los controles a móvil.
+
 ## Autoría en el pie
 
 Añadir junto a la versión del pie público el texto «Web desarrollada por Juan Luis Blanco Guzmán» en tamaño muy pequeño, manteniendo la versión y fecha visibles también en móvil.
