@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowRight, ArrowUpRight, CalendarDays, MapPin } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, CalendarDays, MapPin, Maximize2, X } from 'lucide-react';
 
 type PublicEvent = {
   id: number; title: string; description: string | null; location: string | null; startsAt: string;
@@ -19,6 +19,22 @@ export function EventImage({ src, className, alt = '' }: { src: string; classNam
   const [loaded, setLoaded] = useState(false);
   useEffect(() => setLoaded(false), [src]);
   return <img src={src} className={className} alt={alt} style={{ display: loaded ? undefined : 'none' }} onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />;
+}
+function EventImagePreview({ src, title }: { src: string; title: string }) {
+  const [loaded, setLoaded] = useState(false);
+  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { setLoaded(false); dialog.current?.close(); setOpen(false); }, [src]);
+  return <div className="event-image-preview" style={{ display: loaded ? undefined : 'none' }}>
+    <button type="button" className="event-image-trigger" aria-label={`Ampliar imagen de ${title}`} aria-haspopup="dialog" onClick={() => { dialog.current?.showModal(); setOpen(true); }}>
+      <img src={src} className="event-detail-image" alt={`Imagen de ${title}`} onLoad={() => setLoaded(true)} onError={() => setLoaded(false)} />
+      <span><Maximize2 size={16} aria-hidden="true" /> Ampliar imagen</span>
+    </button>
+    <dialog ref={dialog} className="event-image-dialog" aria-label={`Imagen ampliada de ${title}`} onClose={() => setOpen(false)} onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+      <button type="button" className="event-image-close" autoFocus onClick={() => dialog.current?.close()}><X size={19} aria-hidden="true" /> Cerrar</button>
+      {open && <img src={src} alt={`Imagen ampliada de ${title}`} />}
+    </dialog>
+  </div>;
 }
 export function eventDate(value?: string) {
   const parts = value?.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -77,7 +93,7 @@ export default function PublicEventDetail() {
         {event.publicBooking ? <Link className="button button-green" to="/cartero-real">Ir a la inscripción <ArrowRight size={18} /></Link>
           : event.future ? <Link className="underlined-link" to="/socios/eventos">Consultar en el área de socios <ArrowUpRight size={17} /></Link> : <p>Esta actividad ya ha comenzado o ha finalizado.</p>}
       </div>
-      <EventImage src={`/api/public/events/${event.id}/image`} className="event-detail-image" alt={`Imagen de ${event.title}`} />
+      <EventImagePreview src={`/api/public/events/${event.id}/image`} title={event.title} />
     </div>}
   </div></section>;
 }

@@ -1,3 +1,7 @@
+## Solicitud: ampliar la imagen del evento
+
+- [x] Permitir pulsar la imagen de la ficha del evento para verla más grande en una ventana emergente, adaptable a móvil y con cierre accesible.
+
 ## Solicitud: destacar la agenda de actividades
 
 - [x] Mostrar la agenda de actividades futuras más arriba y con mayor tamaño y protagonismo; conservar el contenido existente y adaptar la presentación a móvil.

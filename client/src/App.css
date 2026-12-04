@@ -315,6 +315,19 @@ h2 em { color: #008f7b; }
 .event-detail-image { width: 100%; max-height: 600px; object-fit: contain; background: #e8f5ed; border-radius: 5px; }
 @media (max-width: 700px) { .event-detail-grid { grid-template-columns: 1fr; gap: 32px; } .event-detail-image { grid-row: 1; max-height: 400px; } .event-row-image { width: 64px; height: 56px; } }
 
+/* Imagen ampliable del evento. El diálogo conserva la proporción de la imagen. */
+.event-image-preview { min-width: 0; }
+.event-image-trigger { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: #087c6d; text-align: left; font: inherit; cursor: zoom-in; }
+.event-image-trigger span { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 13px; font-weight: 700; }
+.event-image-trigger:focus-visible, .event-image-close:focus-visible { outline: 3px solid #008f7b; outline-offset: 3px; }
+.event-image-dialog { width: fit-content; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); margin: auto; padding: 12px; border: 0; border-radius: 12px; background: #fff; box-shadow: 0 24px 70px rgba(0, 0, 0, .3); }
+.event-image-dialog[open] { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.event-image-dialog::backdrop { background: rgba(7, 30, 28, .8); }
+.event-image-dialog img { display: block; width: auto; height: auto; max-width: min(1200px, calc(100vw - 48px)); max-height: calc(100vh - 100px); object-fit: contain; }
+.event-image-close { align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 8px 12px; border: 1px solid #cee0d5; border-radius: 7px; background: #fff; color: #174b42; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+@supports (height: 100dvh) { .event-image-dialog { max-height: calc(100dvh - 24px); } .event-image-dialog img { max-height: calc(100dvh - 100px); } }
+@media (max-width: 700px) { .event-image-preview { grid-row: 1; } }
+
 /* Agenda destacada: las próximas actividades aparecen antes que el contenido informativo. */
 .activities-section { background: #f1f8f4; }
 .activities-intro { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 32px; }

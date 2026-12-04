@@ -1,3 +1,7 @@
+## Ampliar imagen de actividad
+
+En la ficha pública, al pulsar la imagen del evento se abre una ventana emergente con la imagen ampliada y proporcionada a la pantalla, tanto en móvil como en ordenador. Permitir cerrarla con el botón, Escape o pulsando fuera. No mostrar el control si el evento no tiene imagen.
+
 ## Actividades futuras más visibles
 
 Situar la sección de actividades antes de los demás contenidos informativos de portada. Dar prioridad a la agenda de próximas actividades con tarjetas más grandes, imagen cuando exista, fecha, lugar y enlace al detalle, adaptadas a móvil. Conservar el contenido informativo del barrio y no inventar un histórico que no existe en esta web. La agenda usa los eventos publicados próximos ya servidos por la API.
