@@ -34,6 +34,9 @@
 .cartero-button-secondary { margin-top: .9rem; }
 .cartero-alert, .cartero-success, .cartero-note { padding: 1rem; border-radius: 9px; }
 .cartero-alert { background: #fff1eb; color: #8b321f; }
+.cartero-proof-notice { margin: 1rem 0; border: 1px solid #d78d7c; }
+.cartero-proof-notice p { margin: .5rem 0 0; }
+.cartero-proof-notice a { color: #7a2217; font-weight: 700; overflow-wrap: anywhere; }
 .cartero-success { background: #e8f5eb; color: #175c37; }
 .cartero-note { background: #f3f7f4; }
 .cartero-upload { border-top: 1px solid #dfe9e2; padding-top: 1.25rem; margin-top: 1.25rem; }

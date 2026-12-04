@@ -313,7 +313,8 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const [publicBusy, setPublicBusy] = useState('');
-  const [actionMessage, setActionMessage] = useState<{ kind: 'error' | 'success'; text: string; reviewId?: string } | null>(null);
+  const [actionMessage, setActionMessage] = useState<{ kind: 'error' | 'success'; text: string; orderId?: string; reviewId?: string } | null>(null);
+  const [deliveryConfirmation, setDeliveryConfirmation] = useState<{ id: string; delivered: boolean } | null>(null);
   const [accessBlocked, setAccessBlocked] = useState(false);
   const [publicUncertain, setPublicUncertain] = useState<Record<string, boolean>>({});
   const [locksVersion, setLocksVersion] = useState(0);
@@ -350,6 +351,7 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
       controllers.current.clear();
       exportingRef.current = false;
       setPublicRows(null); setForeground(false); setLoading(false); setExporting(false);
+      setDeliveryConfirmation(null);
       setQuery(''); setError(''); setExportError('');
     };
     const resume = () => {
@@ -426,12 +428,12 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
   }, [result, query, condition, status, delivery]);
 
   const changePublicDelivery = async (row: Row, delivered: boolean) => {
+    setDeliveryConfirmation(null);
     if (row.origin !== 'public' || publicUncertain[row.id] || publicBusyRef.current || memberBusy || loading || !active.current || !visiblePage() ||
-      !row.deliveryTrackingReady || (delivered ? row.status !== 'paid' || row.delivery !== 'unmarked' : row.delivery !== 'delivered') || publicLock(eventId, row.id)) return;
-    const confirmed = window.confirm(delivered
-      ? `¿Has comprobado que el pedido público #${row.id} está pagado y que sus entradas no se han entregado ya? Se registrará la entrega; no se envían entradas.`
-      : `¿Confirmas corregir el pedido público #${row.id} a NO entregado? Esto solo cambia el registro y no puede deshacer una entrega física. Comprueba antes lo sucedido.`);
-    if (!confirmed || !active.current || !visiblePage() || publicBusyRef.current || publicLock(eventId, row.id)) return;
+      !row.deliveryTrackingReady || (delivered ? row.status !== 'paid' || row.delivery !== 'unmarked' : row.delivery !== 'delivered') || publicLock(eventId, row.id)) {
+      setActionMessage({ kind: 'error', orderId: row.id, text: `No se ha iniciado el cambio de entrega del pedido público #${row.id}. Actualiza la información y revisa el estado y los posibles bloqueos antes de actuar.` });
+      return;
+    }
     publicBusyRef.current = true; setPublicBusy(row.id); onPublicBusyChange(true); setActionMessage(null);
     const controller = new AbortController(), started = generation.current;
     controllers.current.add(controller);
@@ -458,7 +460,7 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
       if (!owned() || controller.signal.aborted || !visiblePage()) return;
       removePublicLock(eventId, row.id); setLocksVersion(value => value + 1);
       setPublicRows(previous => previous?.map(item => item.id === row.id ? { ...item, delivery: delivered ? 'delivered' : 'unmarked' } : item) || null);
-      setActionMessage({ kind: 'success', text: `Registro de entrega del pedido público #${row.id} actualizado a ${delivered ? 'entregado' : 'no entregado'}. Esta acción no envía entradas ni deshace una entrega física.` });
+      setActionMessage({ kind: 'success', orderId: row.id, text: `Registro de entrega del pedido público #${row.id} actualizado a ${delivered ? 'entregado' : 'no entregado'}. Esta acción no envía entradas ni deshace una entrega física.` });
       onPublicUpdated();
     } catch (cause) {
       if (!owned()) return;
@@ -467,9 +469,9 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
         // Si falló la verificación al retirar el bloqueo, intenta reponerlo y conserva además el bloqueo en memoria.
         try { if (!publicLock(eventId, row.id)) writePublicLock(eventId, row.id); } catch { /* El almacenamiento no disponible bloquea las acciones. */ }
         setPublicUncertain(previous => ({ ...previous, [row.id]: true }));
-        setActionMessage({ kind: 'error', reviewId: row.id, text: `Resultado incierto para el pedido público #${row.id}: el registro podría haber cambiado. No repitas la operación. Abre «Ver detalles» para actualizar y revisar el pedido, la entrega y el bloqueo local con administración.` });
+        setActionMessage({ kind: 'error', orderId: row.id, reviewId: row.id, text: `Resultado incierto para el pedido público #${row.id}: el registro podría haber cambiado. No repitas la operación. Abre «Ver detalles» para actualizar y revisar el pedido, la entrega y el bloqueo local con administración.` });
       }
-      else setActionMessage({ kind: 'error', text: cause instanceof SessionError ? cause.message : 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
+      else setActionMessage({ kind: 'error', orderId: row.id, text: cause instanceof SessionError ? cause.message : 'No se pudo preparar el envío de forma segura. No se ha enviado ninguna operación; comprueba el bloqueo y el almacenamiento local.' });
     } finally {
       window.clearTimeout(timer); controllers.current.delete(controller); publicBusyRef.current = false; onPublicBusyChange(false);
       if (alive.current) setPublicBusy('');
@@ -482,6 +484,7 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
     generation.current++;
     controllers.current.forEach(controller => controller.abort());
     controllers.current.clear();
+    setDeliveryConfirmation(null);
     exportingRef.current = false;
     setExporting(false); setPublicRows(null); setLoading(true); setError(''); setExportError('');
     setRevision(value => value + 1);
@@ -601,8 +604,14 @@ function Overview({ eventId, userId, refreshToken, memberOrders, memberBusy, mem
           <td role="cell" className="pv-reservations__actions"><span className="pv-reservations__mobile-label" aria-hidden="true">Acciones</span><div className="pv-actions pv-reservations__action-list">
             <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Ver detalles del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`} onClick={() => row.origin === 'member' ? onOpenMember(row.id) : onOpenPublic(row.id)}>Ver detalles</button>
             {row.origin === 'public' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} aria-label={`Editar dirección del pedido público ${row.id}`} onClick={() => onOpenPublic(row.id)}>Editar dirección</button>}
-            {row.status === 'paid' && row.delivery !== 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || !(row.delivery === 'unmarked' || (row.origin === 'member' && row.delivery === 'no-record')) || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? void changePublicDelivery(row, true) : onMemberDelivery(row.id, true)} aria-label={`Entregar entradas del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Entregar entradas</button>}
-            {row.delivery === 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? void changePublicDelivery(row, false) : onMemberDelivery(row.id, false)} aria-label={`Corregir entrega del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Corregir entrega</button>}
+            {row.status === 'paid' && row.delivery !== 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || !(row.delivery === 'unmarked' || (row.origin === 'member' && row.delivery === 'no-record')) || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? setDeliveryConfirmation({ id: row.id, delivered: true }) : onMemberDelivery(row.id, true)} aria-label={`Entregar entradas del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Entregar entradas</button>}
+            {row.delivery === 'delivered' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy || !row.deliveryTrackingReady || (row.origin === 'public' ? !!publicLock(eventId, row.id) || !!publicUncertain[row.id] : !!memberUncertain[row.id])} onClick={() => row.origin === 'public' ? setDeliveryConfirmation({ id: row.id, delivered: false }) : onMemberDelivery(row.id, false)} aria-label={`Corregir entrega del pedido ${row.origin === 'member' ? 'familiar' : 'público'} ${row.id}`}>Corregir entrega</button>}
+            {row.origin === 'public' && deliveryConfirmation?.id === row.id && <div className="pv-reservations__confirmation" role="group" aria-label={`Confirmación de entrega del pedido público ${row.id}`}>
+              <p>{deliveryConfirmation.delivered ? `¿Has comprobado que el pedido público #${row.id} está pagado y que sus entradas no se han entregado ya? Se registrará la entrega; no se envían entradas.` : `¿Confirmas corregir el pedido público #${row.id} a NO entregado? Esto solo cambia el registro y no puede deshacer una entrega física. Comprueba antes lo sucedido.`}</p>
+              <button type="button" className="pv-btn pv-btn--small pv-btn--primary pv-reservations__detail" disabled={!!publicBusy || memberBusy} onClick={() => void changePublicDelivery(row, deliveryConfirmation.delivered)}>{deliveryConfirmation.delivered ? 'Sí, registrar entrega' : 'Sí, corregir entrega'}</button>
+              <button type="button" className="pv-btn pv-btn--small pv-btn--secondary pv-reservations__detail" disabled={!!publicBusy || memberBusy} onClick={() => setDeliveryConfirmation(null)}>Cancelar</button>
+            </div>}
+            {row.origin === 'public' && actionMessage?.orderId === row.id && <p className={`pv-reservations__action-message pv-reservations__action-message--${actionMessage.kind}`}>{actionMessage.text}</p>}
             {row.origin === 'public' && (publicLock(eventId, row.id) || publicUncertain[row.id]) && <small>Bloqueo local: abre el detalle para revisar antes de actuar.</small>}
             {row.origin === 'member' && memberUncertain[row.id] && <small>Resultado incierto: actualiza asistentes y revisa el pedido antes de actuar.</small>}
           </div></td>

@@ -1,3 +1,11 @@
+## Solicitud: aviso de comprobante
+
+- [x] En la segunda pantalla, remarcar que para confirmar las entradas es imprescindible aportar el comprobante de pago; si no puede enviarse en el momento, enviarlo a info@vegadesanjuan.es. Tras su comprobación se confirmará la reserva y hasta entonces los tickets no están garantizados.
+
+## Solicitud: entrega de entradas desde la tabla
+
+- [ ] Corregir que al aceptar la confirmación de «Entregar entradas» de un pedido público no se actualice la reserva; mantener la confirmación, las comprobaciones y los bloqueos, y mostrar avisos claros. Preparada la confirmación integrada; su funcionamiento en el VPS aún no se ha comprobado. No realizar entregas de prueba reales.
+
 ## Solicitud: mejorar el diseño del panel de eventos
 
 - [x] Las tarjetas de eventos aprovechan el ancho disponible y se adaptan a pantallas grandes y móviles.

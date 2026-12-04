@@ -1,3 +1,11 @@
+## Aviso de comprobante de reserva
+
+En la segunda pantalla del Cartero Real, destacar que para confirmar las entradas es imprescindible aportar el comprobante; si no se adjunta en ese momento, puede enviarse a info@vegadesanjuan.es. La asociación confirma tras comprobarlo y las entradas no están garantizadas hasta entonces. No alterar la lógica de subida ni el estado de la reserva.
+
+## Confirmación de entrega desde el resumen
+
+Usar una confirmación integrada en la tabla para que el aviso del navegador no interrumpa la comprobación de visibilidad y foco. Al confirmar, mantener las verificaciones de sesión, estado, bloqueos y registro existentes, y avisar si la operación no se inicia. No registrar entregas ni modificar datos reales durante el desarrollo.
+
 ## Panel de eventos y reservas más cómodo
 
 Las tarjetas administrativas de eventos aprovechan el ancho disponible y se adaptan cuando hay varios eventos. El listado de reservas agrupa los datos en columnas compactas y se adapta al móvil sin exigir el desplazamiento horizontal de una tabla ancha; mantiene visibles las acciones de entrega y el acceso al detalle. Se conservan filtros, resumen, CSV, información disponible, comprobantes y las protecciones y reglas existentes de pagos y entregas.
