@@ -5,6 +5,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, CalendarDays, HeartHandshake, MapP
 import MemberArea from './components/MemberArea';
 import AdminArea from './components/AdminArea';
 import PublicCarteroReal from './components/PublicCarteroReal';
+import PublicAnnouncements from './components/PublicAnnouncements';
 import PublicEventDetail, { EventImage, eventDate, isEventIdentifier, isEventSlug } from './components/PublicEventDetail';
 import RegistrationAddress from './components/RegistrationAddress';
 import RegistrationHousehold, { createEmptyRegistrationHousehold, validateRegistrationHousehold } from './components/RegistrationHousehold';
@@ -64,20 +65,30 @@ function RouteEffects() {
       '/': 'Asociación de Vecinos Vega de San Juan',
       '/asociacion': 'Nuestra asociación | Vega de San Juan',
       '/contacto': 'Contacto | Vega de San Juan',
+      '/noticias': 'Noticias y comunicados | Vega de San Juan',
       '/alta': 'Hazte socio | Vega de San Juan',
       '/acceso': 'Acceso socios | Vega de San Juan',
       '/cartero-real': 'Reserva del Cartero Real | Vega de San Juan',
     };
+    const titlePath = pathname === '/noticias/' ? '/noticias' : pathname;
+    const isNews = titlePath === '/noticias';
     const eventPath = /^\/eventos\/([^/]+)\/?$/.exec(pathname);
     const isEvent = !!eventPath && isEventIdentifier(eventPath[1]);
-    document.title = titles[pathname] || (isEvent ? 'Actividad | Vega de San Juan' : pathname.startsWith('/admin') ? 'Administración | Vega de San Juan' : pathname.startsWith('/socios') ? 'Área de socios | Vega de San Juan' : 'Página no encontrada | Vega de San Juan');
+    document.title = titles[titlePath] || (isEvent ? 'Actividad | Vega de San Juan' : pathname.startsWith('/admin') ? 'Administración | Vega de San Juan' : pathname.startsWith('/socios') ? 'Área de socios | Vega de San Juan' : 'Página no encontrada | Vega de San Juan');
+    const newsDescription = 'Noticias, novedades y comunicados públicos de la Asociación de Vecinos Vega de San Juan.';
+    const defaultDescription = 'Asociación de Vecinos Vega de San Juan, en San Juan de Aznalfarache. Juntos cuidamos el barrio, compartimos actividades y defendemos nuestros intereses.';
+    const defaultSocialDescription = 'Somos vecinas y vecinos de San Juan de Aznalfarache trabajando por un barrio más vivo y unido.';
+    document.querySelector('meta[name="description"]')?.setAttribute('content', isNews ? newsDescription : defaultDescription);
+    document.querySelector('meta[property="og:description"]')?.setAttribute('content', isNews ? newsDescription : defaultSocialDescription);
+    document.querySelector('meta[property="og:title"]')?.setAttribute('content', isNews ? titles['/noticias'] : titles['/']);
+    document.querySelector('meta[name="twitter:title"]')?.setAttribute('content', isNews ? titles['/noticias'] : titles['/']);
     let robots = document.querySelector('meta[name="robots"]');
     if (!robots) {
       robots = document.createElement('meta');
       robots.setAttribute('name', 'robots');
       document.head.appendChild(robots);
     }
-    robots.setAttribute('content', pathname.startsWith('/socios') || pathname.startsWith('/admin') || pathname === '/acceso' || (!titles[pathname] && !isEvent) ? 'noindex, nofollow' : 'index, follow');
+    robots.setAttribute('content', pathname.startsWith('/socios') || pathname.startsWith('/admin') || pathname === '/acceso' || (!titles[titlePath] && !isEvent) ? 'noindex, nofollow' : 'index, follow');
     if (hash) {
       const id = decodeURIComponent(hash.slice(1));
       requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
@@ -104,6 +115,7 @@ function Header() {
         <Link to="/asociacion">La asociación</Link>
         <Link to="/#barrios">Nuestra zona</Link>
         <Link to="/#actividades">Actividades</Link>
+        <Link to="/noticias">Noticias</Link>
         <Link to="/contacto">Contacto</Link>
         <Link className="nav-login" to="/acceso">Acceso socios <ArrowUpRight size={15} /></Link>
         <Link className="button button-green nav-join" to="/alta">Hazte socio <ArrowRight size={17} /></Link>
@@ -127,7 +139,7 @@ function Footer() {
   return <footer className="footer">
     <div className="wrap footer-main">
       <div className="footer-about"><div className="footer-logo"><Logo footer /></div><p>Vecinas y vecinos construyendo, cada día, un barrio más unido.</p><span>San Juan de Aznalfarache · Sevilla</span></div>
-      <div className="footer-column"><h3>Descubre</h3><Link to="/asociacion">La asociación</Link><Link to="/#barrios">Nuestro barrio</Link><Link to="/#actividades">Actividades</Link><Link to="/alta">Hazte socio</Link></div>
+      <div className="footer-column"><h3>Descubre</h3><Link to="/asociacion">La asociación</Link><Link to="/#barrios">Nuestro barrio</Link><Link to="/#actividades">Actividades</Link><Link to="/noticias">Noticias</Link><Link to="/alta">Hazte socio</Link></div>
       <div className="footer-column"><h3>Hablemos</h3><Link to="/contacto">Contacto</Link><a href={contactMailto(contactEmail)}>{contactEmail}</a><Link to="/acceso">Acceso socios</Link></div>
       <div className="footer-column"><h3>Síguenos</h3><a href="https://www.instagram.com/avvvegadesanjuan/" target="_blank" rel="noopener noreferrer">Instagram <ArrowUpRight size={14} /></a><a href="https://www.facebook.com/vegadesanjuan/" target="_blank" rel="noopener noreferrer">Facebook <ArrowUpRight size={14} /></a></div>
     </div>
@@ -420,5 +432,5 @@ export default function App() {
     }).catch(() => { /* Conserva el correo público de referencia si no hay configuración válida. */ });
     return () => { mounted = false; };
   }, []);
-  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/cartero-real" element={<PublicLayout><PublicCarteroReal /></PublicLayout>} /><Route path="/eventos/:id" element={<PublicLayout><PublicEventDetail /></PublicLayout>} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
+  return <ContactEmailContext.Provider value={contactEmail}><RouteEffects /><Routes><Route path="/" element={<Home />} /><Route path="/asociacion" element={<Association />} /><Route path="/contacto" element={<Contact />} /><Route path="/noticias" element={<PublicLayout><PublicAnnouncements /></PublicLayout>} /><Route path="/alta" element={<Register />} /><Route path="/acceso" element={<Login />} /><Route path="/cartero-real" element={<PublicLayout><PublicCarteroReal /></PublicLayout>} /><Route path="/eventos/:id" element={<PublicLayout><PublicEventDetail /></PublicLayout>} /><Route path="/socios/*" element={<MemberArea />} /><Route path="/admin/*" element={<AdminArea />} /><Route path="*" element={<NotFound />} /></Routes></ContactEmailContext.Provider>;
 }

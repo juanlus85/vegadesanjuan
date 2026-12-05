@@ -1,3 +1,8 @@
+## Solicitud: noticias y comunicados
+
+- [x] Crear una sección pública de noticias y comunicados con título, texto e imágenes y archivos adjuntos, adaptable a ordenador y móvil.
+- [x] Permitir a administración crear y editar entradas, elegir si son públicas o borrador, y adjuntar, consultar o eliminar varios archivos e imágenes. Al eliminar un adjunto o una entrada, retirar sus archivos persistentes; los borradores no son públicos. Comprobado en entorno aislado; pendiente de despliegue y migración en el VPS.
+
 ## Solicitud: alinear el número de la calle
 
 - [x] Evitar que el campo «Número» quede estirado o desalineado al seleccionar «Otra calle», manteniendo su tamaño normal en ordenador y móvil.

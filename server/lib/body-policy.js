@@ -12,6 +12,11 @@ export function installTransferProofBodyPolicy(app) {
     }
     return next();
   });
+  router.post('/admin/announcements/:id/attachments', (req, res, next) => {
+    const contentType = (req.get('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/octet-stream') return res.status(415).json({ ok: false, error: 'Se requiere application/octet-stream.' });
+    return next();
+  });
   // Un Router con rutas POST puede responder automáticamente a OPTIONS: no
   // entrar en él para otros métodos preserva el comportamiento original.
   app.use('/api', (req, res, next) => {

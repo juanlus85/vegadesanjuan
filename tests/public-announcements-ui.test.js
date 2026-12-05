@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { transformSync } from 'esbuild';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+const require = createRequire(import.meta.url);
+const componentPath = fileURLToPath(new URL('../client/src/components/PublicAnnouncements.tsx', import.meta.url));
+const source = readFileSync(componentPath, 'utf8');
+const code = transformSync(source, { loader: 'tsx', format: 'cjs', jsx: 'automatic' }).code;
+const turn = () => new Promise(resolve => setImmediate(resolve));
+const json = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+
+function harness(fetcher) {
+  const states = [], effects = [], calls = [];
+  let index = 0, effectIndex = 0, pending = [];
+  const react = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
+      return [states[i], value => { states[i] = typeof value === 'function' ? value(states[i]) : value; }];
+    },
+    useEffect(fn, deps) {
+      const i = effectIndex++;
+      if (!effects[i] || !deps.every((value, n) => Object.is(value, effects[i].deps[n]))) pending.push({ i, fn, deps });
+    },
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(code, {
+    module, exports: module.exports, AbortController, Date, Intl, Number, Array, Object, String, Error,
+    encodeURIComponent,
+    fetch(path, options) { calls.push({ path, options }); return fetcher(path, options, calls); },
+    require(id) { if (id === 'react') return react; if (id.endsWith('.css')) return {}; return require(id); },
+  }, { filename: componentPath });
+  return {
+    calls,
+    render() { index = effectIndex = 0; pending = []; return module.exports.default(); },
+    html() { return renderToStaticMarkup(this.render()); },
+    commit() { const tasks = pending; pending = []; for (const { i, fn, deps } of tasks) { effects[i]?.cleanup?.(); effects[i] = { deps, cleanup: fn() }; } },
+    unmount() { for (const effect of effects) effect?.cleanup?.(); },
+  };
+}
+function findAll(node, predicate, result = []) {
+  if (Array.isArray(node)) { for (const child of node) findAll(child, predicate, result); }
+  else if (node && typeof node === 'object') { if (predicate(node)) result.push(node); findAll(node.props?.children, predicate, result); }
+  return result;
+}
+function item(overrides = {}) {
+  return { id: 1, title: 'Noticias del barrio', body: 'Primera línea\n<script>no ejecutar</script>\nTexto completo', published: true,
+    createdAt: '2026-11-12 10:20:00', updatedAt: '2026-11-13 10:20:00', attachments: [], ...overrides };
+}
+
+test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y fecha de creación', async () => {
+  const attachments = [
+    { id: 10, name: 'foto.jpg', mime: 'image/jpeg', size: 120 },
+    { id: 11, name: 'plano.png', mime: 'image/png', size: 1024 },
+    { id: 12, name: 'barrio.webp', mime: 'image/webp', size: 1048576 },
+    { id: 13, name: 'informe.pdf', mime: 'application/pdf', size: 234 },
+    { id: 14, name: 'vector.svg', mime: 'image/svg+xml', size: 300 },
+  ];
+  const h = harness(async () => json({ ok: true, announcements: [item({ attachments }), item({ id: 2, published: false, title: 'Borrador privado' })] }));
+  assert.match(h.html(), /Cargando noticias/); h.commit(); await turn();
+  const html = h.html();
+  assert.equal(h.calls.length, 1); assert.equal(h.calls[0].path, '/api/public/announcements');
+  assert.equal(h.calls[0].options.method, 'GET');
+  assert.match(html, /Noticias del barrio/); assert.match(html, /Primera línea\n&lt;script&gt;no ejecutar&lt;\/script&gt;\nTexto completo/);
+  assert.doesNotMatch(html, /<script>|Borrador privado/);
+  assert.match(html, /Fecha de creación:.*12 de noviembre de 2026/);
+  for (const a of attachments) assert.match(html, new RegExp(`href="/api/public/announcements/attachments/${a.id}" download="${a.name.replace('.', '\\.')}"`));
+  for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
+  for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
+  h.unmount();
+});
+
+test('lista vacía, fecha no válida y respuesta incompleta no se confunden', async () => {
+  const empty = harness(async () => json({ ok: true, announcements: [] }));
+  empty.render(); empty.commit(); await turn(); assert.match(empty.html(), /Todavía no hay noticias/); empty.unmount();
+  const dated = harness(async () => json({ ok: true, announcements: [item({ createdAt: '2026-02-31' })] }));
+  dated.render(); dated.commit(); await turn(); assert.match(dated.html(), /Fecha no disponible/); dated.unmount();
+  const invalid = harness(async () => json({ ok: true, announcements: [item({ attachments: null })] }));
+  invalid.render(); invalid.commit(); await turn(); assert.match(invalid.html(), /No se han podido cargar/); assert.doesNotMatch(invalid.html(), /Todavía no hay noticias/); invalid.unmount();
+});
+
+test('error de red reintentable y cancelación de la petición anterior', async () => {
+  const h = harness(async (_url, _options, calls) => calls.length === 1 ? json({ ok: false }, 503) : json({ ok: true, announcements: [item()] }));
+  h.render(); h.commit(); await turn();
+  const errorTree = h.render(); assert.match(renderToStaticMarkup(errorTree), /No se han podido cargar/);
+  const button = findAll(errorTree, node => node.type === 'button' && node.props.children === 'Reintentar')[0];
+  assert.ok(button); button.props.onClick();
+  h.render(); h.commit(); assert.equal(h.calls[0].options.signal.aborted, true); await turn();
+  assert.match(h.html(), /Noticias del barrio/); assert.equal(h.calls.length, 2);
+  h.unmount(); assert.equal(h.calls[1].options.signal.aborted, true);
+});
+
+test('rutas públicas, metadatos y manifiesto incluyen noticias', () => {
+  const app = readFileSync(new URL('../client/src/App.tsx', import.meta.url), 'utf8');
+  const manifest = JSON.parse(readFileSync(new URL('../public/manus-routes.json', import.meta.url), 'utf8'));
+  assert.match(app, /path="\/noticias" element=\{<PublicLayout><PublicAnnouncements \/><\/PublicLayout>\}/);
+  assert.ok((app.match(/<Link to="\/noticias">Noticias<\/Link>/g) || []).length >= 2);
+  assert.match(app, /'\/noticias': 'Noticias y comunicados \| Vega de San Juan'/);
+  assert.ok(manifest.routes.some(route => route.path === '/noticias'));
+});

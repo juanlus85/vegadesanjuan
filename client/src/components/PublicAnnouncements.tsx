@@ -1,0 +1,119 @@
+import { useEffect, useState } from 'react';
+import { CalendarDays, Download, FileText } from 'lucide-react';
+import './PublicAnnouncements.css';
+
+type Attachment = { id: string; name: string; mime: string; size: number | null };
+type Announcement = { id: string; title: string; body: string; createdAt: string | null; attachments: Attachment[] };
+type Status = 'loading' | 'loaded' | 'error';
+
+// Los identificadores proceden de la API, no son rutas ni URL suministradas por el contenido.
+function identifier(value: unknown): string | null {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  if (typeof value !== 'string' || !value.trim() || value === '.' || value === '..' || /[\x00-\x1f\x7f]/.test(value)) return null;
+  try { encodeURIComponent(value); return value; } catch { return null; }
+}
+
+function attachmentUrl(id: string): string {
+  return `/api/public/announcements/attachments/${encodeURIComponent(id)}`;
+}
+
+function parseAnnouncements(data: unknown): Announcement[] {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Respuesta inválida');
+  const result = data as Record<string, unknown>;
+  if (result.ok !== true || !Array.isArray(result.announcements)) throw new Error('Respuesta inválida');
+  return result.announcements.flatMap((item: unknown): Announcement[] => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Publicación inválida');
+    const announcement = item as Record<string, unknown>;
+    const published = announcement.published;
+    if (![true, false, 1, 0, '1', '0'].includes(published as boolean | number | string)) throw new Error('Estado de publicación inválido');
+    // La API debe filtrar borradores. Esta comprobación adicional evita mostrarlos si incumple el contrato.
+    if (published === false || published === 0 || published === '0') return [];
+    const id = identifier(announcement.id);
+    if (!id || typeof announcement.title !== 'string' || typeof announcement.body !== 'string' || !Array.isArray(announcement.attachments)) throw new Error('Publicación incompleta');
+    const attachments = announcement.attachments.map((item: unknown): Attachment => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Adjunto inválido');
+      const attachment = item as Record<string, unknown>;
+      const attachmentId = identifier(attachment.id);
+      if (!attachmentId || typeof attachment.name !== 'string' || typeof attachment.mime !== 'string') throw new Error('Adjunto incompleto');
+      const size = typeof attachment.size === 'number' && Number.isFinite(attachment.size) && attachment.size >= 0 ? attachment.size : null;
+      return { id: attachmentId, name: attachment.name || 'Archivo adjunto', mime: attachment.mime.trim().toLowerCase(), size };
+    });
+    return [{ id, title: announcement.title, body: announcement.body, createdAt: typeof announcement.createdAt === 'string' ? announcement.createdAt : null, attachments }];
+  });
+}
+
+function announcementDate(value: string | null): { label: string; dateTime?: string } {
+  if (!value) return { label: 'Fecha no disponible' };
+  // La API no proporciona publishedAt; se muestra la fecha de creación, sin atribuirle fecha de publicación.
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (!match) return { label: 'Fecha no disponible' };
+  const year = Number(match[1]); const month = Number(match[2]); const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return { label: 'Fecha no disponible' };
+  return { label: new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date), dateTime: `${match[1]}-${match[2]}-${match[3]}` };
+}
+
+function attachmentSize(size: number | null): string {
+  if (size === null) return '';
+  if (size < 1024) return `${size} B`;
+  const unit = size < 1024 * 1024 ? 'KiB' : 'MiB';
+  const value = size / (unit === 'KiB' ? 1024 : 1024 * 1024);
+  return `${new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 }).format(value)} ${unit}`;
+}
+
+function AnnouncementImage({ attachment }: { attachment: Attachment }) {
+  const [failed, setFailed] = useState(false);
+  return <figure className="announcements-image">
+    {failed ? <p>No se ha podido mostrar la imagen. Puedes intentar descargarla desde los archivos adjuntos.</p>
+      : <img src={attachmentUrl(attachment.id)} alt={`Imagen adjunta: ${attachment.name}`} loading="lazy" onError={() => setFailed(true)} />}
+    <figcaption>{attachment.name}</figcaption>
+  </figure>;
+}
+
+export default function PublicAnnouncements() {
+  const [status, setStatus] = useState<Status>('loading');
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setStatus('loading');
+    setAnnouncements([]);
+    fetch('/api/public/announcements', { method: 'GET', cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Respuesta no satisfactoria');
+        return parseAnnouncements(await response.json());
+      })
+      .then(items => { if (active) { setAnnouncements(items); setStatus('loaded'); } })
+      .catch(() => { if (active) setStatus('error'); });
+    return () => { active = false; controller.abort(); };
+  }, [attempt]);
+
+  return <div className="announcements-page">
+    <section className="announcements-hero" aria-labelledby="announcements-title">
+      <div className="wrap">
+        <p className="eyebrow"><span className="label-mark" aria-hidden="true" />ACTUALIDAD VECINAL</p>
+        <h1 id="announcements-title">Noticias y <em>comunicados.</em></h1>
+        <p>Información y novedades de la Asociación de Vecinos Vega de San Juan.</p>
+      </div>
+    </section>
+    <section className="announcements-content" aria-label="Publicaciones de la asociación">
+      <div className="wrap announcements-container">
+        {status === 'loading' && <p className="announcements-state" role="status">Cargando noticias y comunicados…</p>}
+        {status === 'error' && <div className="announcements-state announcements-error" role="alert"><p>No se han podido cargar las noticias y comunicados. Vuelve a intentarlo.</p><button type="button" onClick={() => setAttempt(value => value + 1)}>Reintentar</button></div>}
+        {status === 'loaded' && announcements.length === 0 && <p className="announcements-state" role="status">Todavía no hay noticias ni comunicados publicados. Vuelve pronto.</p>}
+        {status === 'loaded' && announcements.length > 0 && <div className="announcements-list">{announcements.map(announcement => {
+          const date = announcementDate(announcement.createdAt);
+          const images = announcement.attachments.filter(attachment => ['image/jpeg', 'image/png', 'image/webp'].includes(attachment.mime));
+          return <article className="announcements-card" key={announcement.id}>
+            <div className="announcements-card-heading"><p className="announcements-date"><CalendarDays size={16} aria-hidden="true" /><span>Fecha de creación: {date.dateTime ? <time dateTime={date.dateTime}>{date.label}</time> : date.label}</span></p><h2>{announcement.title}</h2></div>
+            <p className="announcements-body">{announcement.body}</p>
+            {images.length > 0 && <div className="announcements-images">{images.map(attachment => <AnnouncementImage key={attachment.id} attachment={attachment} />)}</div>}
+            {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => <li key={attachment.id}><a href={attachmentUrl(attachment.id)} download={attachment.name}><Download size={17} aria-hidden="true" /><span>Descargar {attachment.name}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>)}</ul></section>}
+          </article>;
+        })}</div>}
+      </div>
+    </section>
+  </div>;
+}

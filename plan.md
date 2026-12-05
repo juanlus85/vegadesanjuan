@@ -1,3 +1,7 @@
+## Noticias y comunicados
+
+Crear una sección pública «Noticias y comunicados» con listado y contenido íntegro, y un apartado de administración para crear, editar, publicar, despublicar y eliminar entradas con título, texto y varios adjuntos. Las imágenes se muestran y los demás documentos pueden descargarse; los borradores y sus archivos no son públicos. Usar almacenamiento persistente seguro, límites de tamaño y borrado de adjuntos al eliminarlos o eliminar su entrada, sin dejar archivos huérfanos; conservar las protecciones de administración existentes. Adaptar la sección y su gestión a móviles. No enviar correos ni mensajes privados automáticamente.
+
 ## Alineación del número de la calle
 
 Evitar que los campos vecinos se estiren al seleccionar otra calle; mantener el número alineado arriba y con la misma altura, también en móvil. En urbanización, seleccionar «Otra» sin solicitar otro nombre y guardar «Otra», conservando los demás datos del formulario.

@@ -59,6 +59,12 @@ export function checkOrigin(req, res, next) {
     }
     return next();
   }
+  if (req.method === 'POST' && /^\/admin\/announcements\/[1-9]\d*\/attachments\/?$/i.test(req.path) && contentType === 'application/octet-stream') {
+    if (origin !== configured || req.get('X-Requested-With') !== 'XMLHttpRequest') {
+      return res.status(403).json({ ok: false, error: 'La subida requiere el origen de la aplicación y X-Requested-With: XMLHttpRequest.' });
+    }
+    return next();
+  }
   if (req.method !== 'DELETE' && contentType !== 'application/json') return res.status(415).json({ ok: false, error: 'Se requiere contenido JSON.' });
   return next();
 }

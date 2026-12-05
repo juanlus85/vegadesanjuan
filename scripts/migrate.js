@@ -6,7 +6,7 @@ import { CarteroSafetyError, loadCarteroStatements, preflightCartero, runCartero
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // CSV requiere el alta v2; checkout requiere asistencia y comunicaciones.
-const files = ['schema.sql', 'history.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'registration_details.sql', 'admin_family_contacts.sql', 'event_attendance_details.sql', 'proof_payment_links.sql', 'manual_bank_references.sql', 'event_communications.sql', 'family_csv_import.sql', 'event_card_checkout.sql'];
+const files = ['schema.sql', 'history.sql', 'subscriptions.sql', 'stripe_manual_intents.sql', 'birth_dates.sql', 'payment_preferences.sql', 'transfer_proofs.sql', 'transfer_proof_data.sql', 'registration_details.sql', 'admin_family_contacts.sql', 'event_attendance_details.sql', 'proof_payment_links.sql', 'manual_bank_references.sql', 'event_communications.sql', 'family_csv_import.sql', 'event_card_checkout.sql', 'announcements.sql'];
 // El alcance de privilegios siguiente solo cubre estas instrucciones revisadas.
 const migrationHashes = [
   '0c9684e9aa63b9936601248728bbfba455d9e5a0c816c261444a3b2e286c3971', '88401ab52f255f6dc71e3daf0872ecc50f53a21c7c7ea5e23994e7b54b1fd255',
@@ -17,12 +17,14 @@ const migrationHashes = [
   '6e523ce8478e1cde2543ee036bc751e73f5b5442e06c56979f80c23211081c09', 'af414c0009d68e92f7a9f07e0200d680e17e14857b5cde9a620b60dc80ca5b71',
   'b0f9cb71f25a144ca5dbb39408762331f712fa5102881bee66b40085de4a4fca', 'ae72184c553c5437243530c903e0ad1a9dcf863bcda3565b192caafe04898e24',
   '8423c08ed6445253b4fb68fc4ab02ed3b9917b39fce9581f6d7b19be5e925680', '5aa725683c6f59504b6d794ebf2fc36a9877adfd424681262b45d0cbb181cb63',
+  '4bb068c06d8e6dd1be3f27d0c00d9bbf41ac430a5eefe95cdbb4d3769ca3a4a3',
 ];
 const inspectedTriggers = ['family_csv_import_guard', 'family_csv_import_batches', 'family_csv_import_items',
   'event_ticket_order_details', 'event_card_attempts', 'event_card_pi_locks', 'event_card_webhook_events'];
 const validatorHashes = [
   ['server/lib/family-csv-import.js', '378cc88d43813dde1c932a2f33eedeea4978dd4930fcea2b49335a6bf9efe757'],
   ['server/lib/event-card-schema.js', '49519998eefbf10497eee1ad25721e70cdef643468eaea1f43c7845765727d17'],
+  ['scripts/announcement-schema.js', '6be430693cd99fb6585ceea88b3aabcf0324f2bcbc60aa082426f9ea19c8e6e4'],
 ];
 const linkTable = 'transfer_proof_payment_links';
 const checkName = 'chk_proof_link_exactly_one';
@@ -823,20 +825,21 @@ export async function verifySchema(connection, isMaria, tableNames, requireAll =
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Uso: node scripts/migrate.js [--cartero-only]');
-    console.log('El modo acotado no repite migraciones históricas ni crea eventos. Sin opción se ejecuta la instalación completa.');
-    console.log('Ambos requieren DATABASE_URL y CARTERO_MAINTENANCE_CONFIRMED=YES; detener y coordinar TODOS los escritores y el DDL.');
+    console.log('Uso: node scripts/migrate.js [--cartero-only|--announcements-only]');
+    console.log('Los modos acotados no repiten migraciones históricas ni crean eventos. Sin opción se ejecuta la instalación completa.');
+    console.log('Todos requieren DATABASE_URL y CARTERO_MAINTENANCE_CONFIRMED=YES; detener y coordinar TODOS los escritores y el DDL.');
     console.log('Se exige SELECT global directo y CREATE, ALTER, REFERENCES, INSERT, UPDATE e INDEX directos en el esquema o globales, y visibilidad TRIGGER demostrable; no se asumen roles.');
     console.log('Si hay pedidos manuales sin método, conciliar individualmente cada uno y confirmar CARTERO_ASSUME_HISTORICAL_TRANSFER=YES solo cuando todos sean transferencias.');
     console.log('El DDL confirma implícitamente y puede quedar parcial; no hay reintento automático.');
     return;
   }
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--cartero-only')) {
-    console.error('Argumento no reconocido. Uso: node scripts/migrate.js [--cartero-only]. No se ha conectado a la base de datos.');
+  if (args.length > 1 || (args.length === 1 && !['--cartero-only', '--announcements-only'].includes(args[0]))) {
+    console.error('Argumento no reconocido. Uso: node scripts/migrate.js [--cartero-only|--announcements-only]. No se ha conectado a la base de datos.');
     process.exitCode = 1;
     return;
   }
   const carteroOnly = args[0] === '--cartero-only';
+  const announcementsOnly = args[0] === '--announcements-only';
   if (!process.env.DATABASE_URL) {
     console.error('Falta DATABASE_URL. Configúrala en el entorno de Node.js de Plesk.');
     process.exitCode = 1;
@@ -854,7 +857,7 @@ async function main() {
     const creates = await loadCarteroStatements(root);
     const migrations = [];
     const tableNames = new Set();
-    for (const filename of carteroOnly ? [] : files) {
+    for (const filename of carteroOnly ? [] : announcementsOnly ? ['announcements.sql'] : files) {
       const original = await fs.readFile(path.join(root, 'database', filename), 'utf8');
       if (createHash('sha256').update(original).digest('hex') !== migrationHashes[files.indexOf(filename)]) {
         throw new CarteroSafetyError(`El SQL ${filename} cambió desde la revisión; revisar las instrucciones y permisos antes del DDL.`);
@@ -885,6 +888,20 @@ async function main() {
     };
     const opts = { isMaria, triggerVisibility,
       assumeHistoricalTransfer: process.env.CARTERO_ASSUME_HISTORICAL_TRANSFER === 'YES' };
+    if (announcementsOnly) {
+      const [filename, expected] = validatorHashes.find(([name]) => name === 'scripts/announcement-schema.js');
+      const source = await fs.readFile(path.join(root, filename), 'utf8');
+      if (createHash('sha256').update(source).digest('hex') !== expected) throw new CarteroSafetyError('El validador de comunicados cambió; revisarlo antes del DDL.');
+      const { assertAnnouncementSchema } = await import('./announcement-schema.js');
+      const verifyOptions = { triggerVisibility: (conn, table) => triggerVisibility(conn, table, isMaria) };
+      await assertAnnouncementSchema(connection, { ...verifyOptions, allowMissing: true });
+      console.warn('Aviso: el DDL puede quedar parcialmente aplicado. Detén todos los escritores y no reintentes automáticamente si falla.');
+      ddlStarted = true;
+      for (const statement of migrations) await connection.query(statement);
+      await assertAnnouncementSchema(connection, verifyOptions);
+      console.log('Migración de noticias y comunicados completada; no se modificaron las tablas anteriores.');
+      return;
+    }
     if (!carteroOnly) for (const table of inspectedTriggers) await triggerVisibility(connection, table, isMaria);
     await preflightCartero(connection, { ...opts, allowMissingParents: !carteroOnly });
     if (carteroOnly) {
@@ -904,11 +921,13 @@ async function main() {
     }
     const { inspectFamilyCsvImportSchema } = await import('../server/lib/family-csv-import.js');
     const { assertEventCardOwnSchema } = await import('../server/lib/event-card-schema.js');
+    const { assertAnnouncementSchema } = await import('./announcement-schema.js');
     await verifySchema(connection, isMaria, [...tableNames]);
     // IF NOT EXISTS no corrige tablas incompatibles; validar todos los bloques
     // presentes antes incluso de ejecutar el primer CREATE, ALTER o INSERT.
     await assertEventCardOwnSchema(connection, { allowMissing: true });
     await inspectFamilyCsvImportSchema(connection, { requireAll: false });
+    await assertAnnouncementSchema(connection, { allowMissing: true, triggerVisibility: (conn, table) => triggerVisibility(conn, table, isMaria) });
     console.warn('Aviso: el DDL confirma implícitamente y puede bloquear tablas; una ejecución puede quedar parcial. No hay reintento automático.');
     console.warn('La aplicación y TODOS los escritores, procesos de aforo, referencias y DDL deben permanecer detenidos y coordinados; el bloqueo solo coordina este migrador.');
     console.warn('CHECK, UNIQUE y claves foráneas deben estar activos en todas las sesiones escritoras al reanudar. No se crean eventos.');
@@ -923,6 +942,7 @@ async function main() {
     await verifySchema(connection, isMaria, [...tableNames], true);
     await assertEventCardOwnSchema(connection);
     await inspectFamilyCsvImportSchema(connection, { requireAll: true });
+    await assertAnnouncementSchema(connection, { triggerVisibility: (conn, table) => triggerVisibility(conn, table, isMaria) });
     await runCartero(connection, creates, opts);
     console.log(`Instalación completa comprobada: ${migrations.length} instrucciones históricas y bloque de Cartero; no se crearon eventos.`);
   } catch (error) {

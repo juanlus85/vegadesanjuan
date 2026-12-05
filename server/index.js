@@ -20,6 +20,7 @@ import { createAdminFamilyImportRouter } from './routes/admin-family-import.js';
 import adminEventNoticesRouter from './routes/admin-event-notices.js';
 import adminEventCardIncidentsRouter from './routes/admin-event-card-incidents.js';
 import eventCardRouter, { eventCardWebhookHandler } from './routes/event-card-checkout.js';
+import announcementsRouter, { startAnnouncementCleanup } from './routes/announcements.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -167,7 +168,7 @@ app.use('/api/member/stripe-manual', requireUser, manualSchemaGate);
 app.use('/api/admin/stripe-manual', requireAdmin, manualSchemaGate);
 app.use('/api', createManualStripeIntentRouter({ enabled: manualStripeEnabled }), createAdminManualStripeRouter({ enabled: manualStripeEnabled }));
 app.use('/api', createAdminFamilyImportRouter(), adminEventNoticesRouter, adminEventCardIncidentsRouter, eventCardRouter);
-app.use('/api', eventImagesRouter, coreRouter, eventsRouter, stripeRouter, transferProofRouter);
+app.use('/api', announcementsRouter, eventImagesRouter, coreRouter, eventsRouter, stripeRouter, transferProofRouter);
 app.use('/api', (_req, res) => res.status(404).json({ ok: false, error: 'Ruta no encontrada.' }));
 app.use((error, _req, res, _next) => {
   // JSON parser errors may embed private request data in their message.
@@ -194,6 +195,7 @@ const pageMeta = {
   '/': ['Asociación de Vecinos Vega de San Juan', 'Asociación de Vecinos Vega de San Juan, en San Juan de Aznalfarache. Un barrio que nos une.'],
   '/asociacion': ['La asociación | Vega de San Juan', 'Conoce los objetivos, el ámbito y las actividades de la Asociación de Vecinos Vega de San Juan.'],
   '/contacto': ['Contacto | Vega de San Juan', 'Contacta con la Asociación de Vecinos Vega de San Juan.'],
+  '/noticias': ['Noticias | Vega de San Juan', 'Noticias y comunicados de la Asociación de Vecinos Vega de San Juan.'],
   '/alta': ['Hazte socio | Vega de San Juan', 'Forma parte de la asociación. La cuota anual es de 20 € por vivienda.'],
   '/acceso': ['Acceso de socios | Vega de San Juan', 'Accede al área de socios de la Asociación de Vecinos Vega de San Juan.'],
   '/cartero-real': ['Reserva del Cartero Real | Vega de San Juan', 'Reserva para la actividad del Cartero Real de la Asociación de Vecinos Vega de San Juan.'],
@@ -231,6 +233,7 @@ app.get('*', async (req, res) => {
 const port = Number(process.env.PORT || 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Puerto no válido.');
 startAnnualScheduler();
+startAnnouncementCleanup();
 app.listen(port, '0.0.0.0', () => {
   console.log(`Aplicación lista en el puerto ${port}.`);
   startEventNoticeWorker();
