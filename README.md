@@ -1,10 +1,14 @@
 # Asociación de Vecinos Vega de San Juan
 
-Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.31**; la versión y la fecha de compilación se muestran en el panel.
+Aplicación web de la asociación para Node.js, Plesk y MySQL/MariaDB. Incluye web pública, área familiar y administración; el repositorio contiene el código, mientras que los datos se conservan en la base de datos y, en modo filesystem, en un directorio privado del servidor. El código identifica esta revisión como **v1.5.32**; la versión y la fecha de compilación se muestran en el panel.
 
 El CSV de reservas incluye los datos de domicilio disponibles. El panel adapta el ancho de los eventos y agrupa la tabla de reservas para facilitar su consulta en ordenador y móvil. La tabla muestra el domicilio disponible y permite registrar o corregir la entrega. En reservas públicas se puede corregir el domicilio desde la ficha.
 
 En Administración → Eventos, «Reservas y asistentes» muestra el resumen de pedidos vigentes, una tabla consolidada filtrable y exportable y el acceso a sus detalles, justificantes, comprobación individual de pagos y entrega de entradas. Los pedidos públicos indican condición de socio declarada; los históricos sin desglose se muestran como desconocidos. Las confirmaciones de asistencia no son reservas.
+
+Desde el detalle se puede solicitar el borrado definitivo con dos confirmaciones. En las reservas públicas se borran también los justificantes y los datos del pago; esto no devuelve dinero, y la referencia bancaria eliminada ya no impedirá registrar de nuevo ese movimiento. Los correos ya enviados, las copias y réplicas no se borran. Se conserva una huella técnica para impedir que una petición antigua recree la reserva. Para activar el borrado público, desplegar este código en todos los procesos y establecer `PUBLIC_CARTERO_DELETE_COORDINATED=true` en el entorno de cada uno. No borrar de `public_event_limits` las marcas con fecha `9999-12-31 23:59:59`: protegen frente a repeticiones y purgas pendientes. Si se informa de un resultado incierto o purga pendiente, revisar la reserva y el almacén antes de reintentar.
+
+En pedidos de socio, el borrado disponible se limita a pedidos manuales pendientes o cancelados sin pagos ni actividad de tarjeta; los pedidos pagados o de tarjeta requieren revisión y no se eliminan automáticamente. Los justificantes familiares sin vincular no se atribuyen ni eliminan. En modo filesystem, si hay justificantes familiares vinculados, la purga requiere desactivar las subidas públicas en todos los procesos. Los avisos en curso o inciertos pueden impedir el borrado. Estas limitaciones y las pruebas aisladas no acreditan el funcionamiento del VPS.
 
 La reserva pública del Cartero Real premarca «Transferencia (Preferentemente)» cuando el evento la admite; Bizum sigue disponible si está habilitado.
 

@@ -6,6 +6,7 @@ import { HttpError, bool, integer, madridDateTime, parseEventDate, positiveId, r
 import { eventOccupancy } from '../lib/event-card-store.js';
 import { assertEventSlugSchema, eventSlugColumns, eventSlugInput, eventSlugJoins, setEventSlug, slugTransaction, withEventSlug } from '../lib/event-slugs.js';
 import { eventMapsColumns, eventMapsInput, eventMapsJoin, setEventMaps, withEventMaps } from '../lib/event-maps.js';
+import { assertNotRetiredOrderKey, deleteFamilyOrder } from '../lib/event-order-delete.js';
 
 const router = Router();
 // El límite es el máximo representable por las columnas INT UNSIGNED, no un
@@ -467,6 +468,7 @@ router.post(['/member/events/:id/orders/manual/v3', '/member/events/:id/orders/m
     const event = await lockEvent(conn, id, false);
     await lockFamily(conn, family);
     await checkLockedIdentity(conn, req, identity);
+    await assertNotRetiredOrderKey(conn, family, requestKey);
     const [previous] = await conn.execute(`${manualOrderSelect} WHERE m.family_id = ? AND m.request_key = ? FOR UPDATE`, [family, requestKey]);
     if (previous.length) {
       const row = previous[0];
@@ -872,6 +874,27 @@ router.post('/admin/events/:id/orders/:orderId/cancel-manual/v1', privateNoStore
     return false;
   });
   res.json({ ok: true, orderId, status: 'cancelled', replay, warning: 'Un pago tardío o de un pedido cancelado requiere revisión y posible reembolso; no garantiza plaza.' });
+}));
+
+// El borrado definitivo es distinto de cancelar: no inicia ningún reembolso.
+// Rechaza Stripe, pagos/referencias y SMTP incierto, y puede quedar pendiente
+// de purga física con la reserva provisionalmente cancelada. Ver backend.
+router.post('/admin/events/:eventId/orders/:orderId/delete/v1', privateNoStore, requireAdmin, route(async (req, res) => {
+  const eventId = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId), adminId = expectedAdmin(req);
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some(k => !['confirmDelete', 'confirmDeleteAgain'].includes(k)) ||
+      body.confirmDelete !== true || body.confirmDeleteAgain !== true) {
+    throw new HttpError(400, 'Se requieren las dos confirmaciones expresas de borrado definitivo.');
+  }
+  const result = await deleteFamilyOrder(db, {
+    eventId, orderId, adminId, checkAdmin: (conn, id) => checkLockedAdmin(conn, req, id),
+  });
+  if (!result.deleted) return res.status(202).json({ ok: false, orderId, deleted: false, purgePending: true,
+    error: 'La reserva quedó cancelada, pero la purga física no está confirmada. Consulta las purgas y reintenta el borrado con administración.',
+    warning: 'No se ha hecho ningún reembolso. Las copias de seguridad y réplicas pueden conservar datos.' });
+  return res.json({ ok: true, orderId, deleted: true,
+    warning: 'No se ha hecho ningún reembolso. Las copias de seguridad, réplicas y correos ya enviados pueden conservar datos.' });
 }));
 
 router.get('/admin/events/:id/attendees', privateNoStore, requireAdmin, route(async (req, res) => {

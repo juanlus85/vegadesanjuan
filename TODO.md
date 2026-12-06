@@ -1,3 +1,7 @@
+## Solicitud: eliminar reservas
+
+- [ ] Permitir eliminar definitivamente reservas y sus datos desde el detalle, con doble confirmación y sin acción en el listado. Retirar justificantes vinculados, sin afectar otras reservas; no efectuar devoluciones automáticas y advertir de los correos ya enviados. Implementado para pedidos públicos y para pedidos familiares manuales sin pagos, con las limitaciones documentadas; pendiente resolver los pedidos familiares con pagos o tarjeta y comprobar el despliegue. Las pruebas realizadas emplearon datos aislados, no reservas o pagos reales.
+
 ## Solicitud: noticias y comunicados
 
 - [x] Crear una sección pública de noticias y comunicados con título, texto e imágenes y archivos adjuntos, adaptable a ordenador y móvil.

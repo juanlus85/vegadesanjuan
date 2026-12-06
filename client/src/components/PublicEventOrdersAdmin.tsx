@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Download, Eye } from 'lucide-react';
+import DeleteReservationControl from './DeleteReservationControl';
 import './Private.css';
 
 export type PublicEventOrdersAdminProps = { eventId: number; userId: number; selectedOrderId?: string; onUpdated?: () => void; onBusyChange?: (busy: boolean) => void };
@@ -16,7 +17,7 @@ type Order = {
   locallyUpdated?: boolean;
 };
 type Page = { orders: Order[]; nextBefore: string | null };
-type Action = 'confirm' | 'deliver' | 'cancel';
+type Action = 'confirm' | 'deliver' | 'cancel' | 'delete';
 type Address = Pick<Order, 'urbanization' | 'street' | 'street_number' | 'block' | 'floor' | 'letter'>;
 type Message = { kind: 'error' | 'success'; text: string };
 
@@ -343,18 +344,26 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
       const result = await parseActionResponse(response, userId, controller.signal);
       if (result.ok !== true || (action === 'confirm' && (result.status !== 'paid' || typeof result.replay !== 'boolean')) ||
         (action === 'deliver' && (result.delivered !== true || typeof result.replay !== 'boolean')) ||
-        (action === 'cancel' && (result.status !== 'cancelled' || typeof result.replay !== 'boolean'))) throw new Error('result');
+        (action === 'cancel' && (result.status !== 'cancelled' || typeof result.replay !== 'boolean')) ||
+        (action === 'delete' && (result.deleted !== true || String(result.orderId) !== order.id))) throw new Error('result');
       await assertAdminSession(userId, controller.signal);
       if (!isCurrent(controller, startedAt)) return;
-      setPage(currentPage => currentPage && ({ ...currentPage, orders: currentPage.orders.map(item => item.id !== order.id ? item : action === 'confirm' ?
+      setPage(currentPage => currentPage && ({ ...currentPage, orders: action === 'delete' ? currentPage.orders.filter(item => item.id !== order.id) : currentPage.orders.map(item => item.id !== order.id ? item : action === 'confirm' ?
         { ...item, status: 'paid', bank_reference: String(payload.reference), paid_at: null, confirmed_notices: undefined, locallyUpdated: true } : action === 'deliver' ?
         { ...item, delivered: true, delivered_at: null, locallyUpdated: true } : { ...item, status: 'cancelled', locallyUpdated: true }) }));
       removeLock(eventId, order.id); setLocksVersion(value => value + 1);
-      setMessage({ kind: 'success', text: action === 'confirm' ? `Pago manual del pedido #${order.id} confirmado. Una referencia distinta no garantiza que sea otro ingreso: comprueba el movimiento.` : action === 'deliver' ? `Entrega del pedido #${order.id} registrada; esta acción no envía entradas.` : `Pedido #${order.id} cancelado. Un pago tardío requiere revisión y posible reembolso; la plaza ya no está garantizada.` });
+      setMessage({ kind: 'success', text: action === 'delete' ? `Reserva #${order.id} eliminada. No se ha realizado ninguna devolución.` : action === 'confirm' ? `Pago manual del pedido #${order.id} confirmado. Una referencia distinta no garantiza que sea otro ingreso: comprueba el movimiento.` : action === 'deliver' ? `Entrega del pedido #${order.id} registrada; esta acción no envía entradas.` : `Pedido #${order.id} cancelado. Un pago tardío requiere revisión y posible reembolso; la plaza ya no está garantizada.` });
       onUpdated?.();
     } catch (error) {
       if (!isOwner(startedAt)) return;
       if (sent) {
+        if (action === 'delete' && error instanceof ControlledResponseError) {
+          try {
+            removeLock(eventId, order.id); setLocksVersion(value => value + 1);
+            showOrderFailure(order.id, `No se ha eliminado la reserva: ${error.message}`);
+            return;
+          } catch { /* Mantener la advertencia de bloqueo si no se puede actualizar el almacenamiento. */ }
+        }
         if (error instanceof SessionError) { setPage(null); setAccessBlocked(true); }
         showOrderFailure(order.id, error instanceof ControlledResponseError ? controlledFailure(order.id, error) : uncertainFailure(`Resultado incierto para el pedido #${order.id}: la operación podría haberse realizado. No la repitas. Consulta el pedido, el extracto y a administración antes de actuar. Si la sesión ha cambiado, inicia sesión de nuevo.`, error));
       }
@@ -417,7 +426,7 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
     {!accessBlocked && <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" onClick={refresh} disabled={loading || !!busy || !foreground}>Actualizar esta página</button></div>}
     {visible && <>
       {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).length === 0 ? <p className="pv-note">{selectedOrderId ? 'No se encontró esta reserva. Actualiza el resumen antes de continuar.' : 'No hay reservas públicas en esta página.'}</p> : <div className="pv-stack" style={{ marginTop: 18 }}>
-        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} addressLocked={readLock(eventId, order.id) === 'address'} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} failure={orderFailures[order.id]} onMutate={mutate} onUpdateAddress={updateAddress} onRefresh={refresh} onUnlock={unlock} />)}
+        {visible.orders.filter(order => !selectedOrderId || order.id === selectedOrderId).map(order => <OrderCard key={order.id} order={order} selected={!!selectedOrderId} proofUrl={`${base}/${encodeURIComponent(order.id)}/proof?adminId=${encodeURIComponent(String(userId))}`} busy={!!busy} locked={!!readLock(eventId, order.id)} addressLocked={readLock(eventId, order.id) === 'address'} storageUnavailable={readLock(eventId, order.id) === 'storage-unavailable'} reviewable={!!reviewable[order.id]} failure={orderFailures[order.id]} onMutate={mutate} onUpdateAddress={updateAddress} onRefresh={refresh} onUnlock={unlock} />)}
       </div>}
       {!selectedOrderId && <><div className="pv-actions" style={{ marginTop: 18 }}>
         <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!previous.length || !!busy} onClick={() => { setPage(null); setCursor(previous[previous.length - 1]); setPrevious(current => current.slice(0, -1)); }}>Página anterior</button>
@@ -429,14 +438,14 @@ function OrdersView({ eventId, userId, selectedOrderId, onUpdated, onBusyChange 
 }
 
 type CardProps = {
-  order: Order; proofUrl: string; busy: boolean; locked: boolean; addressLocked: boolean; storageUnavailable: boolean; reviewable: boolean;
+  order: Order; selected: boolean; proofUrl: string; busy: boolean; locked: boolean; addressLocked: boolean; storageUnavailable: boolean; reviewable: boolean;
   failure?: string;
   onMutate: (order: Order, action: Action, payload: Record<string, unknown>) => Promise<void>;
   onUpdateAddress: (order: Order, address: Address) => Promise<boolean>;
   onRefresh: () => void;
   onUnlock: (order: Order) => void;
 };
-function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavailable, reviewable, failure, onMutate, onUpdateAddress, onRefresh, onUnlock }: CardProps) {
+function OrderCard({ order, selected, proofUrl, busy, locked, addressLocked, storageUnavailable, reviewable, failure, onMutate, onUpdateAddress, onRefresh, onUnlock }: CardProps) {
   const [mode, setMode] = useState<'confirm' | 'cancel' | 'address' | null>(null);
   const [address, setAddress] = useState<Address>(() => addressOf(order));
   const [amount, setAmount] = useState('');
@@ -537,5 +546,6 @@ function OrderCard({ order, proofUrl, busy, locked, addressLocked, storageUnavai
       {formError && <div className="pv-notice pv-notice--error" role="alert">{formError}</div>}
       <button type="submit" className="pv-btn pv-btn--primary" disabled={!allowed || !noPayment || (order.has_proof && !proofNoPayment)}>Confirmar cancelación</button>
     </form>}
+    {selected && <DeleteReservationControl orderId={order.id} disabled={!allowed} hasPayment={order.status === 'paid' || !!order.bank_reference} onDelete={() => void onMutate(order, 'delete', { confirmDelete: true, confirmDeleteAgain: true })} />}
   </article>;
 }

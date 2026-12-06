@@ -42,6 +42,11 @@ const storedPattern = /^[a-f0-9]{64}$/;
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const sha = value => createHash('sha256').update(value).digest();
 const sameHash = (a, b) => Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.length === 32 && b.length === 32 && timingSafeEqual(a, b);
+// Estas marcas usan un espacio de claves separado de los HMAC de límites. No
+// contienen la solicitud, el token ni datos personales. La fecha futura las
+// excluye de la limpieza de buckets antiguos: no deben borrarse por retención.
+const deleteMarker = (kind, ...parts) => sha(['public-cartero-delete-v1',kind,...parts].join('\0'));
+const markerDate = '9999-12-31 23:59:59';
 const missing = () => new HttpError(404, 'Pedido o autorización no encontrados.');
 // Solo se lanza antes de cualquier escritura; transaction() solo lo propaga
 // tras confirmar rollback, no después de COMMIT o rollback inciertos.
@@ -213,6 +218,10 @@ router.post('/public/cartero/orders', strictOrigin, jsonOnly, wrap(async (req, r
   try { result = await transaction(db, async conn => {
     await schemaGate(conn);
     const [existing] = await conn.execute('SELECT * FROM public_event_orders WHERE request_key=? FOR UPDATE', [b.requestKey]);
+    // El bloqueo del índice de request_key precede al de la lápida también en
+    // el borrado; una creación concurrente no puede pasar entre ambos commits.
+    const [deleted] = await conn.execute('SELECT bucket_key FROM public_event_limits WHERE bucket_key=? FOR UPDATE', [deleteMarker('request',b.requestKey)]);
+    if (deleted.length) throw new HttpError(409, 'Esta solicitud fue eliminada y no se puede volver a utilizar. Consulta con administración.');
     if (existing.length) {
       const o = existing[0];
       if (existing.length !== 1 || !sameHash(o.token_hash, secretHash)) throw missing();
@@ -383,6 +392,171 @@ async function lockAdminOrder(conn, req, eventId, orderId, allowProofQuery = fal
   if (orders.length !== 1) throw missing();
   return {order:orders[0],admin};
 }
+
+// El protocolo requiere que TODAS las instancias creadoras lo ejecuten antes
+// de habilitarlo. No hay migración: las marcas de purga pendientes usan la
+// tabla InnoDB de límites, y se eliminan tras el commit final. La única marca
+// permanente es SHA-256 de la requestKey, con separación de dominio.
+async function getDeleteMarker(conn, key) {
+  const [rows] = await conn.execute("SELECT DATE_FORMAT(window_start,'%Y-%m-%d %H:%i:%s') AS stamp,attempts FROM public_event_limits WHERE bucket_key=? FOR UPDATE", [key]);
+  if (rows.length > 1 || (rows.length && (rows[0].stamp !== markerDate || Number(rows[0].attempts) !== 0))) throw new HttpError(503, 'Las marcas de eliminación requieren revisión.');
+  return rows.length === 1;
+}
+async function putDeleteMarker(conn, key) {
+  const [r] = await conn.execute('INSERT INTO public_event_limits (bucket_key,window_start,attempts) VALUES (?,?,0)', [key,markerDate]);
+  if (r.affectedRows !== 1) throw new HttpError(503, 'No se pudo registrar la eliminación.');
+}
+async function removeDeleteMarker(conn, key) {
+  const [r] = await conn.execute('DELETE FROM public_event_limits WHERE bucket_key=? AND window_start=? AND attempts=0', [key,markerDate]);
+  if (r.affectedRows !== 1) throw new HttpError(503, 'La purga requiere revisión.');
+}
+
+// No permitir que un esquema local con cascadas o triggers desconocidos borre
+// otras entidades. Las dos FK conocidas deben ser restrictivas, no cascadas.
+async function deleteSchemaGate(conn) {
+  const [refs] = await conn.execute(`SELECT k.TABLE_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,r.DELETE_RULE
+    FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+      ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.TABLE_NAME=k.TABLE_NAME AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+    WHERE k.REFERENCED_TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IN
+      ('public_event_orders','public_event_proofs','public_event_notice_outbox','public_event_limits','manual_bank_references','audit_log')`);
+  for (const r of refs) {
+    if (r.REFERENCED_TABLE_NAME !== 'public_event_orders' || r.REFERENCED_COLUMN_NAME !== 'id' ||
+        !['public_event_proofs','public_event_notice_outbox'].includes(r.TABLE_NAME) || r.COLUMN_NAME !== 'order_id' ||
+        !['RESTRICT','NO ACTION'].includes(String(r.DELETE_RULE).toUpperCase())) throw new HttpError(503, 'Hay dependencias de borrado que requieren revisión.');
+  }
+  const [triggers] = await conn.execute(`SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()
+    AND EVENT_OBJECT_TABLE IN ('public_event_orders','public_event_proofs','public_event_notice_outbox','public_event_limits','manual_bank_references','audit_log')`);
+  if (triggers.length) throw new HttpError(503, 'Hay disparadores de borrado que requieren revisión.');
+}
+async function deleteGuards(conn, o, eventId, orderId) {
+  await deleteSchemaGate(conn);
+  if (!uuid.test(o.request_key || '')) throw new HttpError(409, 'La clave de la reserva requiere revisión.');
+  // El administrador ha elegido también borrar los datos del pago. Se bloquean
+  // las referencias del pedido antes de eliminar solo las que le pertenecen.
+  // Después de eliminarlas no queda protección contra reutilizar esa referencia.
+  await conn.execute("SELECT reference_hash FROM manual_bank_references WHERE target_type='public_event_order' AND target_id=? FOR UPDATE", [orderId]);
+  const [notices] = await conn.execute('SELECT event_id,state FROM public_event_notice_outbox WHERE order_id=? FOR UPDATE', [orderId]);
+  if (notices.some(n => String(n.event_id) !== String(eventId))) throw new HttpError(409, 'Los avisos no coinciden con el evento; requieren revisión.');
+  // El worker puede convertir sending en unknown por timeout aunque SMTP siga
+  // activo. Por ello unknown también bloquea, incluso si parece histórico.
+  if (notices.some(n => ['sending','unknown'].includes(n.state))) throw new HttpError(409, 'Hay un aviso en envío o de resultado incierto; detén y revisa todos los workers antes de resolverlo.');
+  if (notices.some(n => !['queued','accepted','rejected','needs_review'].includes(n.state))) throw new HttpError(409, 'El estado de un aviso requiere revisión.');
+  const [proofs] = await conn.execute('SELECT stored_name,mime_type,size_bytes FROM public_event_proofs WHERE order_id=? FOR UPDATE', [orderId]);
+  if (proofs.length > 1) throw new HttpError(409, 'Los justificantes requieren revisión.');
+  if (proofs.length && (typeof proofs[0].stored_name !== 'string' || !storedPattern.test(proofs[0].stored_name) ||
+      !['application/pdf','image/jpeg','image/png'].includes(proofs[0].mime_type) || !Number.isSafeInteger(Number(proofs[0].size_bytes)) ||
+      Number(proofs[0].size_bytes) < 1 || Number(proofs[0].size_bytes) > MAX_BYTES)) throw new HttpError(409, 'Los metadatos del justificante requieren revisión.');
+  return proofs[0] || null;
+}
+
+// Los justificantes familiares comparten el directorio. Bloquear y comprobar
+// también su metadata y diario, sin alterar ninguna de esas tablas. Si falta
+// una tabla no puede contener referencias; una tabla incompatible falla cerrada.
+async function assertUnsharedProof(conn, name) {
+  const [tables] = await conn.execute("SELECT TABLE_NAME,TABLE_TYPE,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('transfer_proofs','transfer_proof_purges')");
+  for (const table of tables) {
+    if (!['transfer_proofs','transfer_proof_purges'].includes(table.TABLE_NAME) || table.TABLE_TYPE !== 'BASE TABLE' || String(table.ENGINE).toLowerCase() !== 'innodb') throw new HttpError(503, 'El almacén compartido requiere revisión.');
+    const [rows] = await conn.execute(`SELECT stored_name FROM ${table.TABLE_NAME} WHERE stored_name=? FOR UPDATE`, [name]);
+    if (rows.length) throw new HttpError(409, 'El archivo coincide con otro justificante; no se ha eliminado.');
+  }
+}
+async function inspectDeleteFile(anchored, proof, allowMissing) {
+  const filePath = `${anchored}/${proof.stored_name}`; let file;
+  try {
+    try { file = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) { if (allowMissing && error.code === 'ENOENT') return false; throw error; }
+    const s = await file.stat(), current = await fs.lstat(filePath);
+    if (!s.isFile() || !current.isFile() || s.dev !== current.dev || s.ino !== current.ino || s.nlink !== 1 ||
+        (s.mode & 0o077) !== 0 || s.uid !== process.getuid() || s.size !== Number(proof.size_bytes) || detect(await file.readFile()) !== proof.mime_type) throw new Error();
+    return true;
+  } catch { throw new HttpError(503, 'El justificante no está disponible o no es seguro; la purga requiere revisión.'); }
+  finally { if (file) await file.close().catch(() => {}); }
+}
+function pendingDeleteKeys(eventId, orderId, proof, dirStat) {
+  return [deleteMarker('pending',String(eventId),String(orderId)),
+    deleteMarker('file',String(eventId),String(orderId),proof.stored_name,String(dirStat.dev),String(dirStat.ino))];
+}
+async function finishDelete(conn, o, eventId, orderId, proof, markerKeys) {
+  const requestMarker = deleteMarker('request',o.request_key);
+  if (await getDeleteMarker(conn, requestMarker)) throw new HttpError(409, 'La clave de la reserva ya está marcada como eliminada; requiere revisión.');
+  await putDeleteMarker(conn, requestMarker);
+  await conn.execute('DELETE FROM public_event_notice_outbox WHERE order_id=?', [orderId]);
+  await conn.execute("DELETE FROM manual_bank_references WHERE target_type='public_event_order' AND target_id=?", [orderId]);
+  // La auditoría histórica puede contener referencia bancaria o motivo libre.
+  // Solo las filas de esta entidad exacta se eliminan; no se crea otra con PII.
+  await conn.execute('DELETE FROM audit_log WHERE BINARY entity_type=BINARY ? AND BINARY entity_id=BINARY ?', ['public_event_order',String(orderId)]);
+  if (proof) {
+    const [p] = await conn.execute('DELETE FROM public_event_proofs WHERE order_id=? AND stored_name=?', [orderId,proof.stored_name]);
+    if (p.affectedRows !== 1) throw new HttpError(503, 'El justificante requiere revisión.');
+  }
+  const [deleted] = await conn.execute('DELETE FROM public_event_orders WHERE id=? AND event_id=?', [orderId,eventId]);
+  if (deleted.affectedRows !== 1) throw new HttpError(503, 'La reserva requiere revisión.');
+  for (const key of markerKeys) await removeDeleteMarker(conn,key);
+}
+
+router.post('/admin/events/:eventId/public-orders/:orderId/delete', strictOrigin, jsonOnly, requireAdmin, wrap(async (req,res) => {
+  const eventId = positiveId(req.params.eventId), orderId = positiveId(req.params.orderId), b = req.body;
+  if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !['confirmDelete','confirmDeleteAgain'].includes(k)) ||
+      b.confirmDelete !== true || b.confirmDeleteAgain !== true) throw new HttpError(400, 'Se requieren las dos confirmaciones de borrado definitivo.');
+  // Declaración operativa, igual que la coordinación de aforo: desplegar este
+  // código en todos los creadores ANTES de habilitar, y conservar las marcas.
+  if (process.env.PUBLIC_CARTERO_DELETE_COORDINATED !== 'true') throw new HttpError(503, 'El borrado requiere desplegar la protección de reintentos en todas las instancias.');
+  await limits(req,'admin',null,0);
+  let pending;
+  try { pending = await transaction(db, async conn => {
+    const {order:o} = await lockAdminOrder(conn,req,eventId,orderId);
+    const proof = await deleteGuards(conn,o,eventId,orderId);
+    const master = deleteMarker('pending',String(eventId),String(orderId));
+    const hasMaster = await getDeleteMarker(conn,master);
+    if (!proof) {
+      if (hasMaster) throw new HttpError(409, 'La purga pendiente no coincide con el justificante; requiere revisión.');
+      await finishDelete(conn,o,eventId,orderId,null,[]); return false;
+    }
+    await assertUnsharedProof(conn,proof.stored_name);
+    const {dir,anchored} = await uploadDir(false);
+    try {
+      const keys = pendingDeleteKeys(eventId,orderId,proof,await dir.stat());
+      const hasFileMarker = await getDeleteMarker(conn,keys[1]);
+      if (hasMaster !== hasFileMarker) throw new HttpError(409, 'El directorio o justificante de la purga ha cambiado; requiere revisión.');
+      if (!hasMaster) {
+        // Antes de confirmar la intención, verificar que el archivo existe y
+        // pertenece a esta metadata. ENOENT solo es recuperable DESPUÉS.
+        await inspectDeleteFile(anchored,proof,false);
+        await putDeleteMarker(conn,keys[0]); await putDeleteMarker(conn,keys[1]);
+      }
+      return true;
+    } finally { await dir.close().catch(() => {}); }
+  }); } catch (error) {
+    if (error instanceof HttpError && error.status === 503) return res.status(503).json({ok:false,error:error.message});
+    throw error;
+  }
+  if (pending) {
+    try { await transaction(db, async conn => {
+      const {order:o} = await lockAdminOrder(conn,req,eventId,orderId);
+      const proof = await deleteGuards(conn,o,eventId,orderId);
+      if (!proof) throw new HttpError(409, 'La purga pendiente requiere revisión.');
+      await assertUnsharedProof(conn,proof.stored_name);
+      const {dir,anchored} = await uploadDir(false);
+      try {
+        const keys = pendingDeleteKeys(eventId,orderId,proof,await dir.stat());
+        if (!await getDeleteMarker(conn,keys[0]) || !await getDeleteMarker(conn,keys[1])) throw new HttpError(409, 'El directorio o justificante de la purga ha cambiado; requiere revisión.');
+        const present = await inspectDeleteFile(anchored,proof,true);
+        try {
+          if (present) await fs.unlink(`${anchored}/${proof.stored_name}`);
+          // Aun en ENOENT: asegura el unlink anterior antes de retirar metadata.
+          await dir.sync();
+        } catch { throw new HttpError(503, 'No se pudo completar la purga del archivo; conserva la reserva y reintenta tras revisar el almacén.'); }
+        await finishDelete(conn,o,eventId,orderId,proof,keys);
+      } finally { await dir.close().catch(() => {}); }
+    }); } catch (error) {
+      // La primera transacción ya pudo confirmar una intención y la segunda
+      // pudo hacer unlink o COMMIT. Nunca presentarlo como rechazo sin cambios.
+      const detail = error instanceof HttpError && error.status < 500 ? ` ${error.message}` : '';
+      return res.status(503).json({ok:false,purgePendingOrUnknown:true,error:`Borrado incompleto o resultado incierto. Revisa la reserva y el almacén; si sigue existiendo, repite el borrado con las dos confirmaciones.${detail}`});
+    }
+  }
+  res.json({ok:true,orderId,deleted:true});
+}));
 router.get('/admin/events/:eventId/public-orders', requireAdmin, wrap(async (req,res) => {
   const eventId = positiveId(req.params.eventId), admin = adminIdentity(req);
   const before = req.query.before === undefined ? null : positiveId(req.query.before);

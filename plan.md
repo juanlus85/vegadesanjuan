@@ -1,3 +1,7 @@
+## Eliminar reservas desde el detalle
+
+Permitir a administración eliminar definitivamente una reserva desde su detalle, nunca desde el listado, tras dos confirmaciones explícitas. Eliminar la información y los justificantes relacionados sin borrar datos de otras reservas o de la familia; advertir de que no se realiza ninguna devolución ni se pueden recuperar correos ya enviados. Mantener aforo, controles de sesión, seguridad de archivos, protección frente a reintentos y concurrencia. Si alguna operación en curso o dependencia impide asegurar el borrado, mostrar el motivo y no afirmar que se ha completado. No realizar pruebas con datos reales.
+
 ## Noticias y comunicados
 
 Crear una sección pública «Noticias y comunicados» con listado y contenido íntegro, y un apartado de administración para crear, editar, publicar, despublicar y eliminar entradas con título, texto y varios adjuntos. Las imágenes se muestran y los demás documentos pueden descargarse; los borradores y sus archivos no son públicos. Usar almacenamiento persistente seguro, límites de tamaño y borrado de adjuntos al eliminarlos o eliminar su entrada, sin dejar archivos huérfanos; conservar las protecciones de administración existentes. Adaptar la sección y su gestión a móviles. No enviar correos ni mensajes privados automáticamente.

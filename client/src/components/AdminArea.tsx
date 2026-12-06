@@ -9,6 +9,7 @@ import AdminEventNotices from './AdminEventNotices';
 import AdminEventCardIncidents from './AdminEventCardIncidents';
 import PublicEventOrdersAdmin from './PublicEventOrdersAdmin';
 import EventReservationsOverview from './EventReservationsOverview';
+import DeleteReservationControl from './DeleteReservationControl';
 import AdminEventImage, { uploadEventImage } from './AdminEventImage';
 import AdminAnnouncements from './AdminAnnouncements';
 import './Private.css';
@@ -627,6 +628,40 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
         : sent ? `No se pudo confirmar el resultado para el pedido #${id}: el registro podría haber cambiado. Actualiza asistentes y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la entrega.' });
     } finally { inFlight.current = false; if (alive.current) setSending(''); }
   };
+  const deleteOrder = async (order: Entity) => {
+    const id = String(order.id);
+    if (inFlight.current || publicBusy || loading || orderLocked(event.id, id) || !positiveSafeId(event.id) || !positiveSafeId(id)) return;
+    inFlight.current = true; setSending(id); setNotice(null);
+    let sent = false;
+    try {
+      await assertAdminSession(userId);
+      if (!alive.current) return;
+      if (orderLocked(event.id, id)) throw new Error('Pedido bloqueado');
+      setOrderLock(event.id, id, true); setLocksVersion(v => v + 1);
+      sent = true;
+      const result = await api(`/api/admin/events/${encodeURIComponent(String(event.id))}/orders/${encodeURIComponent(id)}/delete/v1`, {
+        ...adminRequestOptions(userId), method: 'POST', headers: { 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ confirmDelete: true, confirmDeleteAgain: true }),
+      });
+      if (result.ok !== true || String(result.orderId) !== id || result.deleted !== true) throw new Error('Respuesta incompleta');
+      await assertAdminSession(userId);
+      if (!alive.current) return;
+      setOrderLock(event.id, id, false); setLocksVersion(v => v + 1);
+      setOrders(previous => previous.filter(item => String(item.id) !== id));
+      setOverviewRevision(v => v + 1); setSelectedOrder(null);
+      setNotice({ kind: 'success', text: `Reserva #${id} eliminada. No se ha realizado ninguna devolución.` });
+      void loadProofs();
+    } catch (error) {
+      if (!alive.current) return;
+      if (!sent && error instanceof ApiError && [401, 403].includes(error.status)) { onSessionError(error); return; }
+      if (sent && error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        try { setOrderLock(event.id, id, false); setLocksVersion(v => v + 1); } catch { /* Mantener el bloqueo si no se puede retirar. */ }
+      }
+      setNotice({ kind: 'error', text: sent && error instanceof ApiError && error.status >= 400 && error.status < 500
+        ? `No se ha eliminado la reserva: ${error.message}`
+        : sent && error instanceof ApiError && error.status === 202 ? `${error.message} Actualiza la reserva antes de continuar.`
+        : sent ? `No se pudo confirmar el resultado para la reserva #${id}. Actualiza la lista y comprueba su estado antes de volver a actuar.` : 'No se pudo confirmar la sesión. No se ha enviado la eliminación.' });
+    } finally { inFlight.current = false; if (alive.current) setSending(''); }
+  };
   const updateDraft = (id: string, patch: Partial<OrderDraft>) => setDrafts(previous => ({ ...previous, [id]: { ...(previous[id] || emptyOrderDraft()), ...patch } }));
   const submit = async (e: FormEvent, order: Entity, mode: 'verify' | 'cancel', proofReviewRequired: boolean) => {
     e.preventDefault();
@@ -707,7 +742,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
         {proofs === null ? <p className="pv-note">Lista de justificantes no disponible; no se puede concluir que no existan.</p> : associated.length ? <div className="pv-stack">{associated.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div> : <p className="pv-note">No hay justificantes vinculados visibles para este pedido. Los históricos sin vincular no se asignan automáticamente.</p>}
         {historical.length > 0 && <><h3 style={{ marginTop: 15 }}>Justificantes históricos sin vincular de esta familia</h3><p className="pv-note">Podrían corresponder a este pedido, pero no se asignan automáticamente.</p><div className="pv-stack">{historical.map(proof => <div key={proof.id}><small style={{ display: 'block', overflowWrap: 'anywhere' }}>{proofName(proof)} · Recibido: {date(proof.created_at, true)}</small>{proofActions(proof)}</div>)}</div></>}
         {locked && <Notice kind="error">Este pedido tiene un resultado no confirmado o pendiente de revisión. No repitas el envío. Actualiza la lista, revisa el extracto y coordina la revisión con administración; el bloqueo solo es local a este navegador.</Notice>}
-        {locked && order.status === 'pending' && <button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!!sending || loading || !reviewable[id]} onClick={() => { if (window.confirm(`¿Has actualizado y revisado manualmente el pedido #${id}, los pagos y el extracto, y coordinado que no existe una operación en curso? Quitar el bloqueo no confirma ningún resultado.`)) { try { setOrderLock(event.id, id, false); setLocksVersion(v => v + 1); setNotice({ kind: 'error', text: `Bloqueo local retirado para el pedido #${id}. Comprueba de nuevo el extracto antes de cualquier operación.` }); } catch { setNotice({ kind: 'error', text: 'No se pudo retirar el bloqueo local.' }); } } }}>He revisado el resultado; retirar bloqueo local</button>}
+        {locked && <div className="pv-actions"><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!!sending || loading} onClick={() => void refresh()}>Actualizar reserva</button><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={!!sending || loading || !reviewable[id]} onClick={() => { if (window.confirm(`¿Has actualizado y revisado manualmente el pedido #${id}, los pagos y el extracto, y coordinado que no existe una operación en curso? Quitar el bloqueo no confirma ningún resultado.`)) { try { setOrderLock(event.id, id, false); setLocksVersion(v => v + 1); setNotice({ kind: 'error', text: `Bloqueo local retirado para el pedido #${id}. Comprueba de nuevo el extracto antes de cualquier operación.` }); } catch { setNotice({ kind: 'error', text: 'No se pudo retirar el bloqueo local.' }); } } }}>He revisado el resultado; retirar bloqueo local</button></div>}
         {manual && order.cardAttemptTrackingAvailable === true && order.status === 'pending' && positiveSafeId(event.id) && positiveSafeId(id) && <>
           <div className="pv-actions" style={{ marginTop: 15 }}><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={locked || !!sending || loading || proofs === null} onClick={() => setAction(previous => ({ ...previous, [id]: selectedAction === 'verify' ? undefined : 'verify' }))}>Registrar ingreso manual</button><button type="button" className="pv-btn pv-btn--small pv-btn--secondary" disabled={locked || !!sending || loading || proofs === null} onClick={() => setAction(previous => ({ ...previous, [id]: selectedAction === 'cancel' ? undefined : 'cancel' }))}>Cancelar reserva pendiente</button></div>
           {selectedAction === 'verify' && <form className="pv-form" aria-label={`Registrar ingreso del pedido ${id}`} onSubmit={e => void submit(e, order, 'verify', proofReviewRequired)}>
@@ -726,6 +761,7 @@ function AdminEventAttendees({ event, initialRsvps, initialOrders, userId, onClo
             <button type="submit" className="pv-btn pv-btn--primary" disabled={locked || !!sending || loading || !draft.noPayment || (proofReviewRequired && !draft.proofReviewed)}>{sending === id ? 'Cancelando…' : 'Confirmar cancelación de reserva'}</button>
           </form>}
         </>}
+        <DeleteReservationControl orderId={id} disabled={locked || !!sending || loading || publicBusy} onDelete={() => void deleteOrder(order)} />
       </article>;
     })}</div> : <p className="pv-note">No se encontró este pedido. Actualiza la lista.</p>}<p className="pv-note">Solo los pedidos con estado «Pagado» representan pagos confirmados.</p></div></fieldset>}
       </div>
