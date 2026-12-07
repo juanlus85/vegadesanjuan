@@ -28,6 +28,9 @@
 .an-publication-choice span, .an-publication-choice small { display: block; }
 .an-publication-choice small { margin-top: 4px; }
 .an-publication p, .an-attachments > p { color: #61766b; font-size: 12px; line-height: 1.6; margin: 10px 0 0; }
+.an-button-fields { display: grid; gap: 12px; min-width: 0; }
+.an-button-fields h3 { margin: 0; color: #253e49; font-size: 15px; }
+.an-button-fields p { margin: 0; }
 .an-attachments { min-width: 0; padding-top: 4px; }
 .an-attachments h3 { margin: 0; color: #253e49; font-size: 15px; }
 .an-admin .an-file-picker { position: relative; display: inline-flex; align-items: center; gap: 8px; margin-top: 15px; padding: 10px 13px; border: 1px dashed #8db9a0; border-radius: 8px; background: #f7fbf8; color: #285e46; cursor: pointer; }

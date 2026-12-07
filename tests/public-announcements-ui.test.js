@@ -31,7 +31,7 @@ function harness(fetcher) {
   };
   const module = { exports: {} };
   vm.runInNewContext(code, {
-    module, exports: module.exports, AbortController, Date, Intl, Number, Array, Object, String, Error,
+    module, exports: module.exports, AbortController, Date, Intl, Number, Array, Object, String, Error, URL,
     encodeURIComponent,
     fetch(path, options) { calls.push({ path, options }); return fetcher(path, options, calls); },
     require(id) { if (id === 'react') return react; if (id.endsWith('.css')) return {}; if (id.endsWith('?url')) return '/assets/pdf-worker.mjs'; return require(id); },
@@ -78,6 +78,33 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
   assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /foto\.jpg|plano\.png|barrio\.webp|informe\.pdf|vector\.svg/);
   for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
   for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
+  h.unmount();
+});
+
+test('el botón opcional aparece tras el texto y antes de los adjuntos con enlaces seguros', async () => {
+  const h = harness(async () => json({ ok: true, announcements: [
+    item({ id: 1, buttonText: 'Más información', buttonUrl: 'https://example.com/actividad', attachments: [{ id: 10, name: 'foto.jpg', mime: 'image/jpeg', size: 120 }] }),
+    item({ id: 2, title: 'Enlace interno', buttonText: 'Ver evento', buttonUrl: '/eventos/carteroreal' }),
+    item({ id: 3, title: 'Sin botón' }),
+  ] }));
+  h.render(); h.commit(); await turn();
+  const html = h.html();
+  assert.match(html, /class="announcements-action" href="https:\/\/example\.com\/actividad" target="_blank" rel="noopener noreferrer">Más información<\/a>/);
+  assert.match(html, /class="announcements-action" href="\/eventos\/carteroreal">Ver evento<\/a>/);
+  assert.equal((html.match(/class="announcements-action"/g) || []).length, 2);
+  assert.ok(html.indexOf('Texto completo') < html.indexOf('Más información'));
+  assert.ok(html.indexOf('Más información') < html.indexOf('class="announcements-images"'));
+  h.unmount();
+});
+
+test('un enlace no seguro o incompleto nunca se presenta como botón', async () => {
+  const invalid = ['javascript:alert(1)', 'data:text/html,mal', '//evil.invalid', '/\\evil.invalid', 'https://user:pass@example.com', 'https://example.com/\n'];
+  const h = harness(async () => json({ ok: true, announcements: [
+    ...invalid.map((buttonUrl, index) => item({ id: index + 1, buttonText: 'Enlace inseguro', buttonUrl })),
+    item({ id: 20, buttonText: 'Sin enlace', buttonUrl: null }),
+  ] }));
+  h.render(); h.commit(); await turn();
+  assert.doesNotMatch(h.html(), /class="announcements-action"/);
   h.unmount();
 });
 

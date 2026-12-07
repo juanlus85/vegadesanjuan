@@ -11,6 +11,9 @@
 .announcements-date { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: #38675d; font-size: 13px; line-height: 1.5; }
 .announcements-date svg { flex: 0 0 auto; margin-top: 1px; }
 .announcements-body { margin: 24px 0 0; color: #304f4b; font-size: 16px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.announcements-action { display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; margin-top: 20px; padding: 10px 18px; border-radius: 4px; background: #006b5d; color: #fff; font-weight: 700; line-height: 1.4; text-decoration: none; overflow-wrap: anywhere; }
+.announcements-action:hover { background: #003f39; color: #fff; }
+.announcements-action:focus-visible { outline: 3px solid #0b4358; outline-offset: 3px; }
 .announcements-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); align-items: start; gap: 16px; margin-top: 28px; }
 .announcements-image { min-width: 0; margin: 0; }
 .announcements-image-button { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: transparent; cursor: zoom-in; }

@@ -56,10 +56,48 @@ test('comunicados: migración, acceso, publicación y borrado en MariaDB y archi
   const headers = { Origin: 'http://localhost', 'X-Test-Admin': '1', 'X-Expected-User-Id': '1', 'X-Requested-With': 'XMLHttpRequest' };
   const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
   const post = body => fetch(`${base}/admin/announcements`, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body) });
+  const put = (id, body) => fetch(`${base}/admin/announcements/${id}`, { method: 'PUT', headers: jsonHeaders, body: JSON.stringify(body) });
   assert.equal((await fetch(`${base}/admin/announcements`)).status, 401);
   let response = await post({ title: 'Noticia sintética', body: 'Contenido de prueba aislada', published: false });
   assert.equal(response.status, 201); const article = (await response.json()).announcement;
+  assert.equal(article.buttonText, null); assert.equal(article.buttonUrl, null);
   assert.deepEqual((await (await fetch(`${base}/public/announcements`)).json()).announcements, []);
+  const initial = { title: 'Botón sintético', body: 'Contenido', published: false, displayDate: '2024-05-20', archived: false };
+  response = await post({ ...initial, buttonText: '  Más información  ', buttonUrl: ' https://example.com/evento ' });
+  assert.equal(response.status, 201); const buttonArticle = (await response.json()).announcement;
+  assert.equal(buttonArticle.buttonText, 'Más información'); assert.equal(buttonArticle.buttonUrl, 'https://example.com/evento');
+  assert.deepEqual((await (await fetch(`${base}/public/announcements`)).json()).announcements, []);
+  response = await put(buttonArticle.id, { ...initial, published: true });
+  assert.equal(response.status, 200); let updated = (await response.json()).announcement;
+  assert.equal(updated.buttonText, 'Más información'); assert.equal(updated.buttonUrl, 'https://example.com/evento');
+  let publishedButton = (await (await fetch(`${base}/public/announcements`)).json()).announcements.find(row => row.id === buttonArticle.id);
+  assert.equal(publishedButton.buttonUrl, 'https://example.com/evento');
+  response = await put(buttonArticle.id, { ...initial, published: false, buttonText: 'Ir al evento', buttonUrl: '/eventos/carteroreal' });
+  assert.equal(response.status, 200); updated = (await response.json()).announcement;
+  assert.equal(updated.buttonText, 'Ir al evento'); assert.equal(updated.buttonUrl, '/eventos/carteroreal');
+  assert.ok(!(await (await fetch(`${base}/public/announcements`)).json()).announcements.some(row => row.id === buttonArticle.id));
+  response = await put(buttonArticle.id, { title: initial.title, body: initial.body, published: true });
+  updated = (await response.json()).announcement;
+  assert.equal(updated.buttonUrl, '/eventos/carteroreal'); assert.equal(updated.displayDate, initial.displayDate);
+  for (const bad of [
+    { buttonText: 'Ir' }, { buttonUrl: '/eventos' }, { buttonText: '', buttonUrl: '/eventos' },
+    { buttonText: 'Ir', buttonUrl: null }, { buttonText: 'Ir', buttonUrl: 'javascript:alert(1)' },
+    { buttonText: 'Ir', buttonUrl: 'data:text/html,mal' }, { buttonText: 'Ir', buttonUrl: '//evil.invalid' },
+    { buttonText: 'Ir', buttonUrl: '/\\evil.invalid' }, { buttonText: 'Ir', buttonUrl: 'https://user:pass@example.com/' },
+    { buttonText: 'Ir', buttonUrl: 'https://example.com/\n' }, { buttonText: 'x'.repeat(101), buttonUrl: '/ok' },
+    { buttonText: 'Ir', buttonUrl: '/' + 'x'.repeat(2048) },
+  ]) {
+    assert.equal((await put(buttonArticle.id, { ...initial, ...bad })).status, 400, JSON.stringify(bad));
+  }
+  updated = (await (await fetch(`${base}/admin/announcements`, { headers })).json()).announcements.find(row => row.id === buttonArticle.id);
+  assert.equal(updated.buttonText, 'Ir al evento'); assert.equal(updated.buttonUrl, '/eventos/carteroreal'); assert.equal(updated.published, true);
+  response = await put(buttonArticle.id, { ...initial, published: true, buttonText: '', buttonUrl: '' });
+  updated = (await response.json()).announcement; assert.equal(updated.buttonText, null); assert.equal(updated.buttonUrl, null);
+  response = await put(buttonArticle.id, { ...initial, published: true, buttonText: 'De nuevo', buttonUrl: '/noticias' });
+  assert.equal(response.status, 200);
+  response = await put(buttonArticle.id, { ...initial, published: true, buttonText: null, buttonUrl: null });
+  updated = (await response.json()).announcement; assert.equal(updated.buttonText, null); assert.equal(updated.buttonUrl, null);
+  assert.equal((await fetch(`${base}/admin/announcements/${buttonArticle.id}`, { method: 'DELETE', headers })).status, 200);
   const pdf = Buffer.from('%PDF-1.4\ncontenido sintético\n%%EOF\n');
   const upload = (name, bytes, extra = {}) => fetch(`${base}/admin/announcements/${article.id}/attachments`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name), ...extra }, body: bytes });
   assert.equal((await upload('prueba.pdf', pdf, { Origin: 'http://evil.invalid' })).status, 403);
@@ -81,12 +119,15 @@ test('comunicados: migración, acceso, publicación y borrado en MariaDB y archi
   assert.equal(response.status, 201); const current = (await response.json()).announcement;
   response = await post({ title: 'Antigua sintética', body: 'Texto', published: true, displayDate: '2001-03-22', archived: true });
   assert.equal(response.status, 201); const old = (await response.json()).announcement;
+  // Metadatos anteriores a esta versión, que todavía no contienen botón.
+  await pool.execute('UPDATE settings SET setting_value=? WHERE setting_key=?', [JSON.stringify({ displayDate: '2001-03-22', archived: true }), `announcement_meta:${old.id}`]);
   const publicList = (await (await fetch(`${base}/public/announcements`)).json()).announcements;
   assert.ok(!publicList.some(row => row.id === old.id));
   assert.ok(publicList.findIndex(row => row.id === article.id) < publicList.findIndex(row => row.id === current.id));
   let archive = (await (await fetch(`${base}/public/announcements?archived=1`)).json()).announcements;
   assert.deepEqual(archive.map(row => row.id), [old.id]);
   assert.equal(archive[0].displayDate, '2001-03-22');
+  assert.equal(archive[0].buttonText, null); assert.equal(archive[0].buttonUrl, null);
   response = await fetch(`${base}/admin/announcements/${old.id}`, { method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ title: old.title, body: old.body, published: true }) });
   assert.equal(response.status, 200); assert.equal((await response.json()).announcement.archived, true);
   response = await post({ title: 'Fecha imposible', body: 'Texto', published: false, displayDate: '2025-02-30', archived: false });

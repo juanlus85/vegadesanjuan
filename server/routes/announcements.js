@@ -28,12 +28,30 @@ function isCivilDate(value) {
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
+function buttonValues(text, link) {
+  if ((text !== null && typeof text !== 'string') || (link !== null && typeof link !== 'string')) throw fileError(400, 'Indica el texto y el enlace del botón.');
+  if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text || '') || /[\p{Cc}\p{Cf}\p{Cs}\\]/u.test(link || '')) throw fileError(400, 'Texto o enlace del botón no válidos.');
+  const buttonText = (text || '').trim(), buttonUrl = (link || '').trim();
+  if (!buttonText && !buttonUrl) return { buttonText: null, buttonUrl: null };
+  if (!buttonText || !buttonUrl || Array.from(buttonText).length > 100 || buttonUrl.length > 2048) throw fileError(400, 'Indica el texto y el enlace del botón (máximo 100 y 2048 caracteres).');
+  let valid = buttonUrl.startsWith('/') && !buttonUrl.startsWith('//');
+  if (!valid && /^https?:\/\//i.test(buttonUrl)) {
+    try { const url = new URL(buttonUrl); valid = ['http:', 'https:'].includes(url.protocol) && !!url.hostname && !url.username && !url.password; } catch { /* URL inválida */ }
+  }
+  if (!valid) throw fileError(400, 'El enlace debe ser http://, https:// o una ruta interna que empiece por /.');
+  return { buttonText, buttonUrl };
+}
 function parseMeta(value) {
   let meta;
   try { meta = JSON.parse(value); } catch { throw invalidMeta(); }
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
       (meta.displayDate !== null && !isCivilDate(meta.displayDate)) || typeof meta.archived !== 'boolean') throw invalidMeta();
-  return { displayDate: meta.displayDate, archived: meta.archived };
+  let button = { buttonText: null, buttonUrl: null };
+  if (Object.hasOwn(meta, 'buttonText') || Object.hasOwn(meta, 'buttonUrl')) {
+    if (!Object.hasOwn(meta, 'buttonText') || !Object.hasOwn(meta, 'buttonUrl')) throw invalidMeta();
+    try { button = buttonValues(meta.buttonText, meta.buttonUrl); } catch { throw invalidMeta(); }
+  }
+  return { displayDate: meta.displayDate, archived: meta.archived, ...button };
 }
 function input(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.title !== 'string' || typeof body.body !== 'string' || typeof body.published !== 'boolean') throw fileError(400, 'Indica título, texto y estado de publicación.');
@@ -48,6 +66,10 @@ function input(body) {
     if (typeof body.archived !== 'boolean') throw fileError(400, 'El estado de archivo debe ser booleano.');
     data.archived = body.archived;
   }
+  if (Object.hasOwn(body, 'buttonText') || Object.hasOwn(body, 'buttonUrl')) {
+    if (!Object.hasOwn(body, 'buttonText') || !Object.hasOwn(body, 'buttonUrl')) throw fileError(400, 'Indica tanto el texto como el enlace del botón.');
+    Object.assign(data, buttonValues(body.buttonText, body.buttonUrl));
+  }
   return data;
 }
 const attachment = a => ({ id: Number(a.a_id), name: a.original_name, mime: a.mime_type, size: Number(a.size_bytes) });
@@ -56,10 +78,10 @@ function rowsToAnnouncements(rows) {
   for (const row of rows) {
     const id = Number(row.id);
     if (!result.has(id)) {
-      const meta = row.meta_key == null ? { displayDate: null, archived: false } : parseMeta(row.meta_value);
+      const meta = row.meta_key == null ? { displayDate: null, archived: false, buttonText: null, buttonUrl: null } : parseMeta(row.meta_value);
       result.set(id, { id, title: row.title, body: row.body, published: Number(row.published) === 1,
         createdAt: row.created_at, updatedAt: row.updated_at, displayDate: meta.displayDate ?? row.created_at.slice(0, 10),
-        archived: meta.archived, attachments: [] });
+        archived: meta.archived, buttonText: meta.buttonText, buttonUrl: meta.buttonUrl, attachments: [] });
     }
     if (row.a_id != null) result.get(id).attachments.push(attachment(row));
   }
@@ -77,15 +99,16 @@ async function list(connection, publicOnly, id = null, archived = false) {
   return publicOnly ? announcements.filter(item => item.archived === archived) : announcements;
 }
 async function saveMeta(conn, id, data, creating = false) {
-  const hasDate = Object.hasOwn(data, 'displayDate'), hasArchived = Object.hasOwn(data, 'archived');
-  if (!creating && !hasDate && !hasArchived) return;
+  const hasDate = Object.hasOwn(data, 'displayDate'), hasArchived = Object.hasOwn(data, 'archived'), hasButton = Object.hasOwn(data, 'buttonText');
+  if (!creating && !hasDate && !hasArchived && !hasButton) return;
   const key = metaKey(id);
   const [rows] = await conn.execute('SELECT setting_key,setting_value FROM settings WHERE setting_key=? FOR UPDATE', [key]);
   if (rows.length > 1 || (rows.length && (rows[0].setting_key !== key || creating))) throw invalidMeta();
-  if (!hasDate && !hasArchived) return;
-  const meta = rows.length ? parseMeta(rows[0].setting_value) : { displayDate: null, archived: false };
+  if (!hasDate && !hasArchived && !hasButton) return;
+  const meta = rows.length ? parseMeta(rows[0].setting_value) : { displayDate: null, archived: false, buttonText: null, buttonUrl: null };
   if (hasDate) meta.displayDate = data.displayDate;
   if (hasArchived) meta.archived = data.archived;
+  if (hasButton) { meta.buttonText = data.buttonText; meta.buttonUrl = data.buttonUrl; }
   const value = JSON.stringify(meta);
   if (rows.length) await conn.execute('UPDATE settings SET setting_value=? WHERE setting_key=? AND BINARY setting_key=BINARY ?', [value, key, key]);
   else await conn.execute('INSERT INTO settings (setting_key,setting_value) VALUES (?,?)', [key, value]);

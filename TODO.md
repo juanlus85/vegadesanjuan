@@ -1,3 +1,7 @@
+## Solicitud: botón en noticias
+
+- [x] Permitir añadir, editar o quitar un botón opcional al final del texto de cada noticia, definiendo su texto y el enlace desde administración; conservar las noticias existentes sin botón y los borradores privados. Verificado con pruebas aisladas y compilación; pendiente de despliegue.
+
 ## Solicitud: vista previa de PDF en noticias
 
 - [x] Si no se puede mostrar la vista previa, indicar que no está disponible y que se puede pulsar para abrir el PDF en una pestaña nueva. Verificado en la interfaz simulada; pendiente de despliegue.

@@ -4,8 +4,21 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './PublicAnnouncements.css';
 
 type Attachment = { id: string; name: string; mime: string; size: number | null };
-type Announcement = { id: string; title: string; body: string; displayDate: string | null; archived: boolean | null; attachments: Attachment[] };
+type Announcement = { id: string; title: string; body: string; buttonText: string | null; buttonUrl: string | null; displayDate: string | null; archived: boolean | null; attachments: Attachment[] };
 type Status = 'loading' | 'loaded' | 'error';
+
+function safeButton(text: unknown, link: unknown): { buttonText: string | null; buttonUrl: string | null } {
+  const none = { buttonText: null, buttonUrl: null };
+  if (typeof text !== 'string' || typeof link !== 'string' || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(text) || /[\p{Cc}\p{Cf}\p{Cs}\\]/u.test(link)) return none;
+  const buttonText = text.trim(), buttonUrl = link.trim();
+  if (!buttonText || !buttonUrl || Array.from(buttonText).length > 100 || buttonUrl.length > 2048) return none;
+  if (buttonUrl.startsWith('/')) return buttonUrl.startsWith('//') ? none : { buttonText, buttonUrl };
+  if (!/^https?:\/\//i.test(buttonUrl)) return none;
+  try {
+    const url = new URL(buttonUrl);
+    return ['http:', 'https:'].includes(url.protocol) && !!url.hostname && !url.username && !url.password ? { buttonText, buttonUrl } : none;
+  } catch { return none; }
+}
 
 // Los identificadores proceden de la API, no son rutas ni URL suministradas por el contenido.
 function identifier(value: unknown): string | null {
@@ -40,7 +53,7 @@ function parseAnnouncements(data: unknown): Announcement[] {
       const size = typeof attachment.size === 'number' && Number.isFinite(attachment.size) && attachment.size >= 0 ? attachment.size : null;
       return { id: attachmentId, name: attachment.name || 'Archivo adjunto', mime: attachment.mime.trim().toLowerCase(), size };
     });
-    return [{ id, title: announcement.title, body: announcement.body, displayDate: typeof announcement.displayDate === 'string' ? announcement.displayDate : null, archived: typeof announcement.archived === 'boolean' ? announcement.archived : null, attachments }];
+    return [{ id, title: announcement.title, body: announcement.body, ...safeButton(announcement.buttonText, announcement.buttonUrl), displayDate: typeof announcement.displayDate === 'string' ? announcement.displayDate : null, archived: typeof announcement.archived === 'boolean' ? announcement.archived : null, attachments }];
   });
 }
 
@@ -185,6 +198,7 @@ function announcementList(announcements: Announcement[], onOpenImage: (images: A
     return <article className="announcements-card" key={announcement.id}>
       <div className="announcements-card-heading"><p className="announcements-date"><CalendarDays size={16} aria-hidden="true" /><span>Fecha: {date.dateTime ? <time dateTime={date.dateTime}>{date.label}</time> : date.label}</span></p><h2>{announcement.title}</h2></div>
       <p className="announcements-body">{announcement.body}</p>
+      {announcement.buttonText && announcement.buttonUrl && <a className="announcements-action" href={announcement.buttonUrl} {...(!announcement.buttonUrl.startsWith('/') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>{announcement.buttonText}</a>}
       {images.length > 0 && <div className="announcements-images">{images.map((attachment, index) => <AnnouncementImage key={attachment.id} attachment={attachment} onOpen={() => onOpenImage(images, index)} />)}</div>}
       {pdfs.length > 0 && <div className="announcements-pdf-previews" aria-label="Vistas previas de documentos PDF">{pdfs.map(attachment => <PdfThumbnail key={attachment.id} attachment={attachment} />)}</div>}
       {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => { const pdf = isPdf(attachment); return <li key={attachment.id}><a href={attachmentUrl(attachment.id)} {...(pdf ? { target: '_blank', rel: 'noreferrer' } : { download: attachment.name })} aria-label={attachmentLabel(attachment)}><Download size={17} aria-hidden="true" /><span>{attachmentLabel(attachment)}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>; })}</ul></section>}

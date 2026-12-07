@@ -1,3 +1,7 @@
+## Botón opcional en noticias
+
+Permitir que administración indique opcionalmente el texto y enlace de un botón por noticia; mostrarlo al final del texto público. El botón se conserva al editar o publicar, se puede retirar dejando ambos campos vacíos y solo admite enlaces web o rutas internas válidas. Guardar los valores con los metadatos existentes sin alterar el esquema ni la privacidad de los borradores.
+
 ## Miniaturas de PDF en noticias
 
 Mostrar una pequeña vista previa de la primera página de los PDF de noticias, enlazada al documento que se abre en una pestaña nueva. Renderizarla en el navegador sin guardar archivos adicionales ni debilitar la protección de los borradores; si no se puede generar, explicar que se puede pulsar para abrir el PDF en una pestaña nueva.
