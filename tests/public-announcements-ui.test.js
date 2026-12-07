@@ -34,7 +34,7 @@ function harness(fetcher) {
     module, exports: module.exports, AbortController, Date, Intl, Number, Array, Object, String, Error,
     encodeURIComponent,
     fetch(path, options) { calls.push({ path, options }); return fetcher(path, options, calls); },
-    require(id) { if (id === 'react') return react; if (id.endsWith('.css')) return {}; return require(id); },
+    require(id) { if (id === 'react') return react; if (id.endsWith('.css')) return {}; if (id.endsWith('?url')) return '/assets/pdf-worker.mjs'; return require(id); },
   }, { filename: componentPath });
   return {
     calls,
@@ -72,6 +72,8 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
   assert.match(html, /Fecha:.*12 de noviembre de 2026/);
   for (const a of attachments.filter(a => a.mime !== 'application/pdf')) assert.match(html, new RegExp(`href="/api/public/announcements/attachments/${a.id}" download="${a.name.replace('.', '\\.')}"`));
   assert.match(html, /href="\/api\/public\/announcements\/attachments\/13" target="_blank" rel="noreferrer"/);
+  assert.match(html, /Vista previa del PDF/);
+  assert.match(html, /class="announcements-pdf-preview" href="\/api\/public\/announcements\/attachments\/13" target="_blank"/);
   assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /foto\.jpg|plano\.png|barrio\.webp|informe\.pdf|vector\.svg/);
   for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
   for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));

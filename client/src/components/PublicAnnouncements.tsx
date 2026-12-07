@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, Download, FileText, X } from 'lucide-react';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './PublicAnnouncements.css';
 
 type Attachment = { id: string; name: string; mime: string; size: number | null };
@@ -65,6 +66,10 @@ function isImage(attachment: Attachment): boolean {
   return ['image/jpeg', 'image/png', 'image/webp'].includes(attachment.mime);
 }
 
+function isPdf(attachment: Attachment): boolean {
+  return attachment.mime === 'application/pdf';
+}
+
 function AnnouncementImage({ attachment, onOpen }: { attachment: Attachment; onOpen: (attachment: Attachment) => void }) {
   const [failed, setFailed] = useState(false);
   return <div className="announcements-image">
@@ -73,9 +78,102 @@ function AnnouncementImage({ attachment, onOpen }: { attachment: Attachment; onO
   </div>;
 }
 
+function PdfThumbnail({ attachment }: { attachment: Attachment }) {
+  const previewRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [state, setState] = useState<'waiting' | 'loading' | 'loaded' | 'error'>('waiting');
+
+  useEffect(() => {
+    const element = previewRef.current;
+    if (!element) return;
+    const controller = new AbortController();
+    let active = true;
+    let started = false;
+    let loadingTask: { promise: Promise<any>; destroy: () => Promise<void> } | undefined;
+    let renderTask: { promise: Promise<void>; cancel: () => void } | undefined;
+
+    const load = async () => {
+      if (started || !active) return;
+      started = true;
+      setState('loading');
+      try {
+        const [pdfjs, response] = await Promise.all([
+          import('pdfjs-dist'),
+          fetch(attachmentUrl(attachment.id), { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }),
+        ]);
+        if (!response.ok) throw new Error('No se pudo cargar el PDF');
+        pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+        const data = await response.arrayBuffer();
+        if (!active) return;
+        loadingTask = pdfjs.getDocument({ data, isEvalSupported: false, useWorkerFetch: false, disableAutoFetch: true, disableStream: true, maxImageSize: 8388608, verbosity: 0 });
+        const documentProxy = await loadingTask.promise;
+        if (!active) return;
+        const page = await documentProxy.getPage(1);
+        if (!active) return;
+        const baseViewport = page.getViewport({ scale: 1 });
+        if (!Number.isFinite(baseViewport.width) || !Number.isFinite(baseViewport.height) || baseViewport.width <= 0 || baseViewport.height <= 0) throw new Error('Dimensiones de PDF no válidas');
+        const cssWidth = Math.min(320, Math.max(180, element.clientWidth || 240));
+        const scale = Math.min(cssWidth / baseViewport.width, 400 / baseViewport.height, 1.5);
+        const viewport = page.getViewport({ scale });
+        const outputScale = Math.min(window.devicePixelRatio || 1, 1.5);
+        const canvas = canvasRef.current;
+        const context = canvas?.getContext('2d', { alpha: false });
+        if (!canvas || !context) throw new Error('Canvas no disponible');
+        canvas.width = Math.ceil(viewport.width * outputScale);
+        canvas.height = Math.ceil(viewport.height * outputScale);
+        canvas.style.width = `${Math.ceil(viewport.width)}px`;
+        canvas.style.height = `${Math.ceil(viewport.height)}px`;
+        const rendering = page.render({ canvasContext: context, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE, transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined });
+        renderTask = rendering;
+        await rendering.promise;
+        if (active) setState('loaded');
+      } catch {
+        if (active) setState('error');
+      } finally {
+        renderTask = undefined;
+        const task = loadingTask;
+        loadingTask = undefined;
+        if (task) await task.destroy().catch(() => undefined);
+      }
+    };
+
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver === 'undefined') void load();
+    else {
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          observer?.disconnect();
+          void load();
+        }
+      }, { rootMargin: '160px 0px' });
+      observer.observe(element);
+    }
+    return () => {
+      active = false;
+      controller.abort();
+      observer?.disconnect();
+      renderTask?.cancel();
+      const canvas = canvasRef.current;
+      if (canvas) { canvas.width = 0; canvas.height = 0; canvas.replaceChildren(); }
+      const task = loadingTask;
+      loadingTask = undefined;
+      if (task) void task.destroy().catch(() => undefined);
+    };
+  }, [attachment.id]);
+
+  return <a className="announcements-pdf-preview" href={attachmentUrl(attachment.id)} target="_blank" rel="noreferrer" aria-label="Abrir vista previa del PDF en una pestaña nueva">
+    <div ref={previewRef} className={`announcements-pdf-canvas announcements-pdf-${state}`}>
+      <canvas ref={canvasRef} aria-hidden="true" />
+      {state === 'waiting' && <span>Vista previa del PDF</span>}
+      {state === 'loading' && <span role="status">Cargando vista previa…</span>}
+      {state === 'error' && <span><FileText size={28} aria-hidden="true" />Vista previa no disponible</span>}
+    </div>
+  </a>;
+}
+
 function attachmentLabel(attachment: Attachment): string {
   if (isImage(attachment)) return 'Descargar imagen';
-  if (attachment.mime === 'application/pdf') return 'Abrir PDF en una pestaña nueva';
+  if (isPdf(attachment)) return 'Abrir PDF en una pestaña nueva';
   return 'Descargar archivo';
 }
 
@@ -83,11 +181,13 @@ function announcementList(announcements: Announcement[], onOpenImage: (attachmen
   return <div className="announcements-list">{announcements.map(announcement => {
     const date = announcementDate(announcement.displayDate);
     const images = announcement.attachments.filter(isImage);
+    const pdfs = announcement.attachments.filter(isPdf);
     return <article className="announcements-card" key={announcement.id}>
       <div className="announcements-card-heading"><p className="announcements-date"><CalendarDays size={16} aria-hidden="true" /><span>Fecha: {date.dateTime ? <time dateTime={date.dateTime}>{date.label}</time> : date.label}</span></p><h2>{announcement.title}</h2></div>
       <p className="announcements-body">{announcement.body}</p>
       {images.length > 0 && <div className="announcements-images">{images.map(attachment => <AnnouncementImage key={attachment.id} attachment={attachment} onOpen={onOpenImage} />)}</div>}
-      {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => { const pdf = attachment.mime === 'application/pdf'; return <li key={attachment.id}><a href={attachmentUrl(attachment.id)} {...(pdf ? { target: '_blank', rel: 'noreferrer' } : { download: attachment.name })} aria-label={attachmentLabel(attachment)}><Download size={17} aria-hidden="true" /><span>{attachmentLabel(attachment)}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>; })}</ul></section>}
+      {pdfs.length > 0 && <div className="announcements-pdf-previews" aria-label="Vistas previas de documentos PDF">{pdfs.map(attachment => <PdfThumbnail key={attachment.id} attachment={attachment} />)}</div>}
+      {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => { const pdf = isPdf(attachment); return <li key={attachment.id}><a href={attachmentUrl(attachment.id)} {...(pdf ? { target: '_blank', rel: 'noreferrer' } : { download: attachment.name })} aria-label={attachmentLabel(attachment)}><Download size={17} aria-hidden="true" /><span>{attachmentLabel(attachment)}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>; })}</ul></section>}
     </article>;
   })}</div>;
 }

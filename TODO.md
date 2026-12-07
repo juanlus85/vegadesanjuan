@@ -1,3 +1,7 @@
+## Solicitud: vista previa de PDF en noticias
+
+- [x] Mostrar una pequeña captura de la primera página de los PDF en las noticias; al pulsarla, abrir el PDF en una pestaña nueva sin mostrar el nombre del archivo. Si la vista previa no se puede generar, conservar el acceso al documento. Se renderizó un PDF ficticio y se comprobó la interfaz simulada; falta verificar en el VPS.
+
 ## Solicitud: imágenes y PDF en noticias
 
 - [x] Permitir ampliar o descargar las imágenes al pulsarlas, sin mostrar el nombre del archivo en la página pública de noticias. Comprobado con datos simulados; pendiente de despliegue.
