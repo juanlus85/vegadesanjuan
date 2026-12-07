@@ -1,6 +1,6 @@
 ## Miniaturas de PDF en noticias
 
-Mostrar una pequeña vista previa de la primera página de los PDF de noticias, enlazada al documento que se abre en una pestaña nueva. Renderizarla en el navegador sin guardar archivos adicionales ni debilitar la protección de los borradores; si no se puede generar, mantener el enlace al PDF y una alternativa visual.
+Mostrar una pequeña vista previa de la primera página de los PDF de noticias, enlazada al documento que se abre en una pestaña nueva. Renderizarla en el navegador sin guardar archivos adicionales ni debilitar la protección de los borradores; si no se puede generar, explicar que se puede pulsar para abrir el PDF en una pestaña nueva.
 
 ## Visualización de adjuntos en noticias
 

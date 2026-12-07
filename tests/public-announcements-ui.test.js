@@ -40,6 +40,7 @@ function harness(fetcher) {
     calls,
     render() { index = effectIndex = 0; pending = []; return module.exports.default(); },
     html() { return renderToStaticMarkup(this.render()); },
+    setNextState(value) { states[index] = value; },
     commit() { const tasks = pending; pending = []; for (const { i, fn, deps } of tasks) { effects[i]?.cleanup?.(); effects[i] = { deps, cleanup: fn() }; } },
     unmount() { for (const effect of effects) effect?.cleanup?.(); },
   };
@@ -77,6 +78,19 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
   assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /foto\.jpg|plano\.png|barrio\.webp|informe\.pdf|vector\.svg/);
   for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
   for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
+  h.unmount();
+});
+
+test('si falla la miniatura el aviso explica cómo abrir el PDF', async () => {
+  const h = harness(async () => json({ ok: true, announcements: [item({ attachments: [{ id: 13, name: 'archivo.pdf', mime: 'application/pdf', size: 120 }] })] }));
+  h.render(); h.commit(); await turn();
+  const tree = h.render();
+  const thumbnail = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'PdfThumbnail')[0];
+  assert.ok(thumbnail); h.setNextState('error');
+  const html = renderToStaticMarkup(thumbnail.type(thumbnail.props));
+  assert.match(html, /Vista previa del PDF no disponible/);
+  assert.match(html, /Haz clic aquí para abrirlo en una pestaña nueva/);
+  assert.match(html, /href="\/api\/public\/announcements\/attachments\/13" target="_blank"/);
   h.unmount();
 });
 

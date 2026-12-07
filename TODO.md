@@ -1,5 +1,6 @@
 ## Solicitud: vista previa de PDF en noticias
 
+- [x] Si no se puede mostrar la vista previa, indicar que no está disponible y que se puede pulsar para abrir el PDF en una pestaña nueva. Verificado en la interfaz simulada; pendiente de despliegue.
 - [x] Mostrar una pequeña captura de la primera página de los PDF en las noticias; al pulsarla, abrir el PDF en una pestaña nueva sin mostrar el nombre del archivo. Si la vista previa no se puede generar, conservar el acceso al documento. Se renderizó un PDF ficticio y se comprobó la interfaz simulada; falta verificar en el VPS.
 
 ## Solicitud: imágenes y PDF en noticias

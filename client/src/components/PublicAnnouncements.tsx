@@ -161,12 +161,12 @@ function PdfThumbnail({ attachment }: { attachment: Attachment }) {
     };
   }, [attachment.id]);
 
-  return <a className="announcements-pdf-preview" href={attachmentUrl(attachment.id)} target="_blank" rel="noreferrer" aria-label="Abrir vista previa del PDF en una pestaña nueva">
+  return <a className="announcements-pdf-preview" href={attachmentUrl(attachment.id)} target="_blank" rel="noreferrer" aria-label={state === 'error' ? 'Vista previa del PDF no disponible. Abrir PDF en una pestaña nueva' : 'Abrir PDF en una pestaña nueva'}>
     <div ref={previewRef} className={`announcements-pdf-canvas announcements-pdf-${state}`}>
       <canvas ref={canvasRef} aria-hidden="true" />
       {state === 'waiting' && <span>Vista previa del PDF</span>}
       {state === 'loading' && <span role="status">Cargando vista previa…</span>}
-      {state === 'error' && <span><FileText size={28} aria-hidden="true" />Vista previa no disponible</span>}
+      {state === 'error' && <span><FileText size={28} aria-hidden="true" />Vista previa del PDF no disponible.<strong>Haz clic aquí para abrirlo en una pestaña nueva.</strong></span>}
     </div>
   </a>;
 }
