@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarDays, Download, FileText, X } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Download, FileText, X } from 'lucide-react';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import './PublicAnnouncements.css';
 
@@ -177,7 +177,7 @@ function attachmentLabel(attachment: Attachment): string {
   return 'Descargar archivo';
 }
 
-function announcementList(announcements: Announcement[], onOpenImage: (attachment: Attachment) => void) {
+function announcementList(announcements: Announcement[], onOpenImage: (images: Attachment[], index: number) => void) {
   return <div className="announcements-list">{announcements.map(announcement => {
     const date = announcementDate(announcement.displayDate);
     const images = announcement.attachments.filter(isImage);
@@ -185,22 +185,42 @@ function announcementList(announcements: Announcement[], onOpenImage: (attachmen
     return <article className="announcements-card" key={announcement.id}>
       <div className="announcements-card-heading"><p className="announcements-date"><CalendarDays size={16} aria-hidden="true" /><span>Fecha: {date.dateTime ? <time dateTime={date.dateTime}>{date.label}</time> : date.label}</span></p><h2>{announcement.title}</h2></div>
       <p className="announcements-body">{announcement.body}</p>
-      {images.length > 0 && <div className="announcements-images">{images.map(attachment => <AnnouncementImage key={attachment.id} attachment={attachment} onOpen={onOpenImage} />)}</div>}
+      {images.length > 0 && <div className="announcements-images">{images.map((attachment, index) => <AnnouncementImage key={attachment.id} attachment={attachment} onOpen={() => onOpenImage(images, index)} />)}</div>}
       {pdfs.length > 0 && <div className="announcements-pdf-previews" aria-label="Vistas previas de documentos PDF">{pdfs.map(attachment => <PdfThumbnail key={attachment.id} attachment={attachment} />)}</div>}
       {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => { const pdf = isPdf(attachment); return <li key={attachment.id}><a href={attachmentUrl(attachment.id)} {...(pdf ? { target: '_blank', rel: 'noreferrer' } : { download: attachment.name })} aria-label={attachmentLabel(attachment)}><Download size={17} aria-hidden="true" /><span>{attachmentLabel(attachment)}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>; })}</ul></section>}
     </article>;
   })}</div>;
 }
 
-function ImageModal({ attachment, onClose }: { attachment: Attachment | null; onClose: () => void }) {
+type ImageGallery = { images: Attachment[]; index: number };
+
+function ImageModal({ gallery, onClose }: { gallery: ImageGallery | null; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
+
   useEffect(() => {
-    if (attachment && dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal();
-  }, [attachment]);
-  if (!attachment) return null;
-  return <dialog ref={dialogRef} className="announcements-modal" aria-labelledby="announcements-modal-title" onClose={onClose} onClick={event => { if (event.target === event.currentTarget) dialogRef.current?.close(); }}>
+    if (!gallery) return;
+    setCurrentIndex(Math.min(Math.max(gallery.index, 0), gallery.images.length - 1));
+    if (dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal();
+  }, [gallery]);
+
+  if (!gallery || gallery.images.length === 0) return null;
+  const attachment = gallery.images[currentIndex] ?? gallery.images[0];
+  const hasNavigation = gallery.images.length > 1;
+  const goTo = (index: number) => setCurrentIndex((index + gallery.images.length) % gallery.images.length);
+
+  return <dialog ref={dialogRef} className="announcements-modal" aria-labelledby="announcements-modal-title" onClose={onClose} onKeyDown={event => {
+    if (!hasNavigation) return;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); goTo(currentIndex - 1); }
+    if (event.key === 'ArrowRight') { event.preventDefault(); goTo(currentIndex + 1); }
+  }} onClick={event => { if (event.target === event.currentTarget) dialogRef.current?.close(); }}>
     <div className="announcements-modal-heading"><h2 id="announcements-modal-title">Imagen ampliada</h2><button autoFocus className="announcements-modal-close" type="button" onClick={() => dialogRef.current?.close()} aria-label="Cerrar imagen ampliada"><X size={22} aria-hidden="true" /></button></div>
-    <img className="announcements-modal-image" src={attachmentUrl(attachment.id)} alt="Imagen adjunta ampliada" />
+    <div className="announcements-modal-viewer">
+      {hasNavigation && <button className="announcements-modal-nav announcements-modal-prev" type="button" onClick={() => goTo(currentIndex - 1)} aria-label="Imagen anterior"><ChevronLeft size={28} aria-hidden="true" /></button>}
+      <img className="announcements-modal-image" src={attachmentUrl(attachment.id)} alt="Imagen adjunta ampliada" />
+      {hasNavigation && <button className="announcements-modal-nav announcements-modal-next" type="button" onClick={() => goTo(currentIndex + 1)} aria-label="Imagen siguiente"><ChevronRight size={28} aria-hidden="true" /></button>}
+    </div>
+    {hasNavigation && <p className="announcements-modal-counter" aria-live="polite">Imagen {currentIndex + 1} de {gallery.images.length}</p>}
     <a className="announcements-modal-download" href={attachmentUrl(attachment.id)} download={attachment.name}><Download size={17} aria-hidden="true" /> Descargar imagen</a>
   </dialog>;
 }
@@ -213,7 +233,7 @@ export default function PublicAnnouncements() {
   const [archiveStatus, setArchiveStatus] = useState<Status>('loading');
   const [archivedAnnouncements, setArchivedAnnouncements] = useState<Announcement[]>([]);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
-  const [selectedImage, setSelectedImage] = useState<Attachment | null>(null);
+  const [selectedImageGallery, setSelectedImageGallery] = useState<ImageGallery | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -259,7 +279,7 @@ export default function PublicAnnouncements() {
         {status === 'loading' && <p className="announcements-state" role="status">Cargando noticias y comunicados…</p>}
         {status === 'error' && <div className="announcements-state announcements-error" role="alert"><p>No se han podido cargar las noticias y comunicados. Vuelve a intentarlo.</p><button type="button" onClick={() => setAttempt(value => value + 1)}>Reintentar</button></div>}
         {status === 'loaded' && announcements.length === 0 && <p className="announcements-state" role="status">Todavía no hay noticias ni comunicados actuales. Vuelve pronto.</p>}
-        {status === 'loaded' && announcements.length > 0 && announcementList(announcements, setSelectedImage)}
+        {status === 'loaded' && announcements.length > 0 && announcementList(announcements, (images, index) => setSelectedImageGallery({ images, index }))}
         <button className="announcements-archive-toggle" type="button" aria-expanded={archiveOpen} aria-controls="announcements-archive" onClick={() => {
           if (!archiveOpen) { setArchiveStatus('loading'); setArchivedAnnouncements([]); }
           setArchiveOpen(!archiveOpen);
@@ -269,11 +289,11 @@ export default function PublicAnnouncements() {
             {archiveStatus === 'loading' && <p className="announcements-state" role="status">Cargando noticias antiguas…</p>}
             {archiveStatus === 'error' && <div className="announcements-state announcements-error" role="alert"><p>No se han podido cargar las noticias antiguas. Vuelve a intentarlo.</p><button type="button" onClick={() => { setArchiveStatus('loading'); setArchiveAttempt(value => value + 1); }}>Reintentar</button></div>}
             {archiveStatus === 'loaded' && archivedAnnouncements.length === 0 && <p className="announcements-state" role="status">No hay noticias antiguas.</p>}
-            {archiveStatus === 'loaded' && archivedAnnouncements.length > 0 && announcementList(archivedAnnouncements, setSelectedImage)}
+            {archiveStatus === 'loaded' && archivedAnnouncements.length > 0 && announcementList(archivedAnnouncements, (images, index) => setSelectedImageGallery({ images, index }))}
           </>}
         </section>
       </div>
     </section>
-    <ImageModal attachment={selectedImage} onClose={() => setSelectedImage(null)} />
+    <ImageModal gallery={selectedImageGallery} onClose={() => setSelectedImageGallery(null)} />
   </div>;
 }

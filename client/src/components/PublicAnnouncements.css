@@ -49,8 +49,13 @@
 .announcements-modal-heading h2 { margin: 0; color: #0b4358; font-size: 22px; }
 .announcements-modal-close { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; padding: 8px; border: 1px solid #b8d3c5; border-radius: 4px; background: #fff; color: #154f4d; cursor: pointer; }
 .announcements-modal-close:hover { background: #e8f5ed; }
-.announcements-modal-close:focus-visible, .announcements-modal-download:focus-visible { outline: 3px solid #0b4358; outline-offset: 3px; }
+.announcements-modal-close:focus-visible, .announcements-modal-nav:focus-visible, .announcements-modal-download:focus-visible { outline: 3px solid #0b4358; outline-offset: 3px; }
+.announcements-modal-viewer { display: grid; grid-template-columns: minmax(44px, auto) minmax(0, 1fr) minmax(44px, auto); align-items: center; gap: 10px; }
 .announcements-modal-image { display: block; width: 100%; max-height: calc(100vh - 210px); object-fit: contain; background: #eef6f1; }
+.announcements-modal-viewer .announcements-modal-image:only-child { grid-column: 1 / -1; }
+.announcements-modal-nav { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 6px; border: 1px solid #b8d3c5; border-radius: 50%; background: #fff; color: #154f4d; cursor: pointer; }
+.announcements-modal-nav:hover { background: #e8f5ed; }
+.announcements-modal-counter { margin: 10px 0 0; color: #38675d; font-size: 13px; text-align: center; }
 .announcements-modal-download { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 18px; padding: 9px 14px; border-radius: 4px; background: #006b5d; color: #fff; font-weight: 700; text-decoration: none; }
 .announcements-modal-download:hover { background: #003f39; }
 @media (max-width: 600px) {
@@ -63,4 +68,6 @@
   .announcements-pdf-previews { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
   .announcements-pdf-canvas { min-height: 110px; }
   .announcements-modal { width: calc(100% - 24px); max-height: calc(100vh - 24px); padding: 18px; }
+  .announcements-modal-viewer { grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 5px; }
+  .announcements-modal-image { max-height: calc(100vh - 190px); }
 }

@@ -4,7 +4,7 @@ Mostrar una pequeña vista previa de la primera página de los PDF de noticias, 
 
 ## Visualización de adjuntos en noticias
 
-Permitir ampliar las imágenes de noticias y descargarlas, sin mostrar sus nombres en la página pública. Abrir los PDF directamente en una nueva pestaña y mantener la descarga de otros documentos y la privacidad de los borradores. Conservar el diseño adaptable y controles accesibles.
+Permitir ampliar las imágenes de noticias y descargarlas, sin mostrar sus nombres en la página pública. Si una noticia tiene varias imágenes, permitir pasar a la anterior o siguiente en el visor sin mezclar otras noticias. Abrir los PDF directamente en una nueva pestaña y mantener la descarga de otros documentos y la privacidad de los borradores. Conservar el diseño adaptable y controles accesibles.
 
 ## Fechas y noticias antiguas
 

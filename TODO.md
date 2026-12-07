@@ -5,6 +5,7 @@
 
 ## Solicitud: imágenes y PDF en noticias
 
+- [x] Al abrir una imagen de una noticia con varias imágenes, permitir pasar a la anterior y a la siguiente desde el visor, sin incluir imágenes de otras noticias. Comprobado con datos simulados; pendiente de despliegue.
 - [x] Permitir ampliar o descargar las imágenes al pulsarlas, sin mostrar el nombre del archivo en la página pública de noticias. Comprobado con datos simulados; pendiente de despliegue.
 - [x] Abrir los PDF de las noticias directamente en una pestaña nueva, manteniendo la privacidad de los borradores y la descarga de otros archivos. Cabeceras comprobadas en entorno aislado; pendiente de comprobar el visor tras desplegar.
 

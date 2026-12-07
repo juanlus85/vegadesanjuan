@@ -104,13 +104,44 @@ test('al pulsar una imagen aparece el visor con opción de descarga', async () =
   assert.ok(open); open.props.onClick();
   tree = h.render();
   const modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
-  assert.equal(modal.props.attachment.id, '10');
+  assert.equal(modal.props.gallery.images[0].id, '10'); h.setNextState(0);
   const html = renderToStaticMarkup(modal.type(modal.props));
   assert.match(html, /<dialog/); assert.match(html, /Imagen ampliada/);
   assert.match(html, /href="\/api\/public\/announcements\/attachments\/10" download="foto\.jpg"/);
   modal.props.onClose();
   tree = h.render();
-  assert.equal(findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0].props.attachment, null);
+  assert.equal(findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0].props.gallery, null);
+  h.unmount();
+});
+
+test('la galería navega por las imágenes de la noticia sin incluir otras', async () => {
+  const h = harness(async () => json({ ok: true, announcements: [
+    item({ attachments: [{ id: 10, name: 'a.jpg', mime: 'image/jpeg', size: 120 }, { id: 11, name: 'b.png', mime: 'image/png', size: 130 }, { id: 12, name: 'c.pdf', mime: 'application/pdf', size: 200 }] }),
+    item({ id: 2, attachments: [{ id: 20, name: 'otra.jpg', mime: 'image/jpeg', size: 140 }] }),
+  ] }));
+  h.render(); h.commit(); await turn();
+  let tree = h.render();
+  const images = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'AnnouncementImage');
+  assert.equal(images.length, 3); images[0].props.onOpen();
+  tree = h.render();
+  let modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
+  assert.deepEqual(Array.from(modal.props.gallery.images, a => a.id), ['10', '11']);
+  h.setNextState(0);
+  let viewer = modal.type(modal.props);
+  const next = findAll(viewer, node => node.type === 'button' && node.props['aria-label'] === 'Imagen siguiente')[0];
+  assert.ok(next); next.props.onClick();
+  tree = h.render(); modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
+  viewer = modal.type(modal.props);
+  let html = renderToStaticMarkup(viewer);
+  assert.match(html, /attachments\/11/); assert.match(html, /Imagen 2 de 2/); assert.doesNotMatch(html, /attachments\/20/);
+  const previous = findAll(viewer, node => node.type === 'button' && node.props['aria-label'] === 'Imagen anterior')[0];
+  assert.ok(previous); previous.props.onClick();
+  tree = h.render(); modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
+  viewer = modal.type(modal.props); html = renderToStaticMarkup(viewer);
+  assert.match(html, /attachments\/10/); assert.match(html, /Imagen 1 de 2/);
+  viewer.props.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
+  tree = h.render(); modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
+  assert.match(renderToStaticMarkup(modal.type(modal.props)), /Imagen 2 de 2/);
   h.unmount();
 });
 
