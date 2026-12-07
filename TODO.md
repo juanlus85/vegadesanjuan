@@ -1,3 +1,8 @@
+## Solicitud: fecha y archivo de noticias
+
+- [x] Permitir editar la fecha mostrada en las noticias, de modo que las noticias antiguas puedan aparecer en el orden correspondiente por fecha. Verificado con datos sintéticos en entorno aislado; falta desplegar en el VPS.
+- [x] Permitir marcar y desmarcar noticias como antiguas en administración; mostrarlas públicamente solo al pulsar «Ver noticias antiguas» al final de la sección de noticias. Verificado con datos sintéticos en entorno aislado; falta desplegar en el VPS.
+
 ## Solicitud: eliminar reservas
 
 - [ ] Permitir eliminar definitivamente reservas y sus datos desde el detalle, con doble confirmación y sin acción en el listado. Retirar justificantes vinculados, sin afectar otras reservas; no efectuar devoluciones automáticas y advertir de los correos ya enviados. Implementado para pedidos públicos y para pedidos familiares manuales sin pagos, con las limitaciones documentadas; pendiente resolver los pedidos familiares con pagos o tarjeta y comprobar el despliegue. Las pruebas realizadas emplearon datos aislados, no reservas o pagos reales.

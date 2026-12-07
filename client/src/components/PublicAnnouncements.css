@@ -29,6 +29,10 @@
 .announcements-error p { margin: 0 0 12px; }
 .announcements-error button { min-height: 44px; padding: 8px 16px; border: 1px solid #007c6a; border-radius: 4px; background: #fff; color: #006b5d; font-weight: 700; }
 .announcements-error button:hover { background: #e8f5ed; }
+.announcements-archive-toggle { min-height: 44px; max-width: 100%; margin-top: 28px; padding: 10px 18px; border: 1px solid #007c6a; border-radius: 4px; background: #fff; color: #006b5d; font-weight: 700; cursor: pointer; }
+.announcements-archive-toggle:hover { background: #e8f5ed; }
+.announcements-archive-toggle:focus-visible, .announcements-error button:focus-visible { outline: 3px solid #0b4358; outline-offset: 3px; }
+.announcements-archive:not([hidden]) { margin-top: 24px; }
 @media (max-width: 600px) {
   .announcements-hero { padding: 66px 0 72px; }
   .announcements-hero h1 { font-size: clamp(45px, 11vw, 65px); }

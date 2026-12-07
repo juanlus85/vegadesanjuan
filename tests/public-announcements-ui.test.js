@@ -50,10 +50,10 @@ function findAll(node, predicate, result = []) {
 }
 function item(overrides = {}) {
   return { id: 1, title: 'Noticias del barrio', body: 'Primera línea\n<script>no ejecutar</script>\nTexto completo', published: true,
-    createdAt: '2026-11-12 10:20:00', updatedAt: '2026-11-13 10:20:00', attachments: [], ...overrides };
+    displayDate: '2026-11-12', archived: false, createdAt: '2026-11-12 10:20:00', updatedAt: '2026-11-13 10:20:00', attachments: [], ...overrides };
 }
 
-test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y fecha de creación', async () => {
+test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y fecha mostrada', async () => {
   const attachments = [
     { id: 10, name: 'foto.jpg', mime: 'image/jpeg', size: 120 },
     { id: 11, name: 'plano.png', mime: 'image/png', size: 1024 },
@@ -68,7 +68,7 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
   assert.equal(h.calls[0].options.method, 'GET');
   assert.match(html, /Noticias del barrio/); assert.match(html, /Primera línea\n&lt;script&gt;no ejecutar&lt;\/script&gt;\nTexto completo/);
   assert.doesNotMatch(html, /<script>|Borrador privado/);
-  assert.match(html, /Fecha de creación:.*12 de noviembre de 2026/);
+  assert.match(html, /Fecha:.*12 de noviembre de 2026/);
   for (const a of attachments) assert.match(html, new RegExp(`href="/api/public/announcements/attachments/${a.id}" download="${a.name.replace('.', '\\.')}"`));
   for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
   for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
@@ -78,7 +78,7 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
 test('lista vacía, fecha no válida y respuesta incompleta no se confunden', async () => {
   const empty = harness(async () => json({ ok: true, announcements: [] }));
   empty.render(); empty.commit(); await turn(); assert.match(empty.html(), /Todavía no hay noticias/); empty.unmount();
-  const dated = harness(async () => json({ ok: true, announcements: [item({ createdAt: '2026-02-31' })] }));
+  const dated = harness(async () => json({ ok: true, announcements: [item({ displayDate: '2026-02-31' })] }));
   dated.render(); dated.commit(); await turn(); assert.match(dated.html(), /Fecha no disponible/); dated.unmount();
   const invalid = harness(async () => json({ ok: true, announcements: [item({ attachments: null })] }));
   invalid.render(); invalid.commit(); await turn(); assert.match(invalid.html(), /No se han podido cargar/); assert.doesNotMatch(invalid.html(), /Todavía no hay noticias/); invalid.unmount();
@@ -93,6 +93,26 @@ test('error de red reintentable y cancelación de la petición anterior', async 
   h.render(); h.commit(); assert.equal(h.calls[0].options.signal.aborted, true); await turn();
   assert.match(h.html(), /Noticias del barrio/); assert.equal(h.calls.length, 2);
   h.unmount(); assert.equal(h.calls[1].options.signal.aborted, true);
+});
+
+test('noticias antiguas: se consultan solo al pulsar y no muestran borradores', async () => {
+  const old = item({ id: 3, title: 'Historia del barrio', archived: true, displayDate: '1999-04-12' });
+  const h = harness(async path => json({ ok: true, announcements: path.includes('archived=1')
+    ? [old, item({ id: 4, title: 'Borrador antiguo', archived: true, published: false })]
+    : [item(), old] }));
+  h.render(); h.commit(); await turn();
+  let tree = h.render(); let html = renderToStaticMarkup(tree);
+  assert.equal(h.calls.length, 1); assert.doesNotMatch(html, /Historia del barrio/);
+  const open = findAll(tree, node => node.type === 'button' && node.props.children === 'Ver noticias antiguas')[0];
+  assert.ok(open); open.props.onClick();
+  h.render(); h.commit(); assert.equal(h.calls[1].path, '/api/public/announcements?archived=1'); await turn();
+  tree = h.render(); html = renderToStaticMarkup(tree);
+  assert.match(html, /Historia del barrio/); assert.match(html, /12 de abril de 1999/);
+  assert.doesNotMatch(html, /Borrador antiguo/);
+  const close = findAll(tree, node => node.type === 'button' && node.props.children === 'Ocultar noticias antiguas')[0];
+  assert.ok(close); close.props.onClick();
+  assert.doesNotMatch(h.html(), /Historia del barrio/); h.commit();
+  h.unmount();
 });
 
 test('rutas públicas, metadatos y manifiesto incluyen noticias', () => {

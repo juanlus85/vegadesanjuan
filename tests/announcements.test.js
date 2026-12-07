@@ -43,6 +43,7 @@ test('comunicados: migración, acceso, publicación y borrado en MariaDB y archi
   for (let i = 0; i < 2; i++) { const result = migrate(); assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`); }
   const [tables] = await db.query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='synthetic_announcements' ORDER BY TABLE_NAME");
   assert.deepEqual(new Set(tables.map(row => row.TABLE_NAME)), new Set(['announcement_attachments', 'announcements']));
+  await db.query('CREATE TABLE synthetic_announcements.settings (setting_key VARCHAR(100) NOT NULL PRIMARY KEY, setting_value TEXT NOT NULL) ENGINE=InnoDB');
   pool = mysql.createPool({ socketPath: socket, user: 'root', database: 'synthetic_announcements', dateStrings: true });
   process.env.UPLOADS_DIR = uploads; process.env.APP_ORIGIN = 'http://localhost';
   const app = express();
@@ -73,6 +74,25 @@ test('comunicados: migración, acceso, publicación y borrado en MariaDB y archi
   response = await fetch(`${base}/public/announcements/attachments/${first.id}`); assert.equal(response.status, 200);
   assert.match(response.headers.get('content-disposition'), /attachment/i); assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
+  response = await post({ title: 'Actual sintética', body: 'Texto', published: true, displayDate: '2025-06-15', archived: false });
+  assert.equal(response.status, 201); const current = (await response.json()).announcement;
+  response = await post({ title: 'Antigua sintética', body: 'Texto', published: true, displayDate: '2001-03-22', archived: true });
+  assert.equal(response.status, 201); const old = (await response.json()).announcement;
+  const publicList = (await (await fetch(`${base}/public/announcements`)).json()).announcements;
+  assert.ok(!publicList.some(row => row.id === old.id));
+  assert.ok(publicList.findIndex(row => row.id === article.id) < publicList.findIndex(row => row.id === current.id));
+  let archive = (await (await fetch(`${base}/public/announcements?archived=1`)).json()).announcements;
+  assert.deepEqual(archive.map(row => row.id), [old.id]);
+  assert.equal(archive[0].displayDate, '2001-03-22');
+  response = await fetch(`${base}/admin/announcements/${old.id}`, { method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ title: old.title, body: old.body, published: true }) });
+  assert.equal(response.status, 200); assert.equal((await response.json()).announcement.archived, true);
+  response = await post({ title: 'Fecha imposible', body: 'Texto', published: false, displayDate: '2025-02-30', archived: false });
+  assert.equal(response.status, 400);
+  response = await fetch(`${base}/admin/announcements/${old.id}`, { method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ title: old.title, body: old.body, published: true, displayDate: '2001-03-22', archived: false }) });
+  assert.equal(response.status, 200);
+  archive = (await (await fetch(`${base}/public/announcements?archived=1`)).json()).announcements;
+  assert.deepEqual(archive, []);
+  assert.equal((await (await fetch(`${base}/public/announcements`)).json()).announcements.at(-1).id, old.id);
   response = await fetch(`${base}/admin/announcements/${article.id}/attachments/${first.id}`, { method: 'DELETE', headers }); assert.equal(response.status, 200);
   assert.equal((await fs.readdir(directory)).length, 1);
   assert.equal((await fetch(`${base}/public/announcements/attachments/${first.id}`)).status, 404);

@@ -19,30 +19,76 @@ function expectedAdmin(req, _res, next) {
     next();
   } catch (e) { next(e); }
 }
+const metaKey = id => `announcement_meta:${id}`;
+const invalidMeta = () => fileError(503, 'Los metadatos del comunicado requieren revisión.');
+function isCivilDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const year = Number(value.slice(0, 4)), month = Number(value.slice(5, 7)), day = Number(value.slice(8, 10));
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+function parseMeta(value) {
+  let meta;
+  try { meta = JSON.parse(value); } catch { throw invalidMeta(); }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
+      (meta.displayDate !== null && !isCivilDate(meta.displayDate)) || typeof meta.archived !== 'boolean') throw invalidMeta();
+  return { displayDate: meta.displayDate, archived: meta.archived };
+}
 function input(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.title !== 'string' || typeof body.body !== 'string' || typeof body.published !== 'boolean') throw fileError(400, 'Indica título, texto y estado de publicación.');
   const title = body.title.trim(), text = body.body.trim();
   if (!title || Array.from(title).length > 200 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(title) || !text || text.length > 100000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) throw fileError(400, 'Título o texto no válidos.');
-  return { title, body: text, published: body.published };
+  const data = { title, body: text, published: body.published };
+  if (Object.hasOwn(body, 'displayDate')) {
+    if (body.displayDate !== null && !isCivilDate(body.displayDate)) throw fileError(400, 'La fecha debe ser una fecha civil válida con formato AAAA-MM-DD, o null.');
+    data.displayDate = body.displayDate;
+  }
+  if (Object.hasOwn(body, 'archived')) {
+    if (typeof body.archived !== 'boolean') throw fileError(400, 'El estado de archivo debe ser booleano.');
+    data.archived = body.archived;
+  }
+  return data;
 }
 const attachment = a => ({ id: Number(a.a_id), name: a.original_name, mime: a.mime_type, size: Number(a.size_bytes) });
 function rowsToAnnouncements(rows) {
   const result = new Map();
   for (const row of rows) {
     const id = Number(row.id);
-    if (!result.has(id)) result.set(id, { id, title: row.title, body: row.body, published: Number(row.published) === 1,
-      createdAt: row.created_at, updatedAt: row.updated_at, attachments: [] });
+    if (!result.has(id)) {
+      const meta = row.meta_key == null ? { displayDate: null, archived: false } : parseMeta(row.meta_value);
+      result.set(id, { id, title: row.title, body: row.body, published: Number(row.published) === 1,
+        createdAt: row.created_at, updatedAt: row.updated_at, displayDate: meta.displayDate ?? row.created_at.slice(0, 10),
+        archived: meta.archived, attachments: [] });
+    }
     if (row.a_id != null) result.get(id).attachments.push(attachment(row));
   }
-  return [...result.values()];
+  return [...result.values()].sort((a, b) => a.displayDate < b.displayDate ? 1 : a.displayDate > b.displayDate ? -1 : b.id - a.id);
 }
-async function list(connection, publicOnly, id = null) {
+async function list(connection, publicOnly, id = null, archived = false) {
   const [rows] = await connection.execute(`SELECT n.id,n.title,n.body,n.published,n.created_at,n.updated_at,
-    a.id AS a_id,a.original_name,a.mime_type,a.size_bytes FROM announcements n
+    a.id AS a_id,a.original_name,a.mime_type,a.size_bytes,s.setting_key AS meta_key,s.setting_value AS meta_value FROM announcements n
     LEFT JOIN announcement_attachments a ON a.announcement_id=n.id AND a.state='ready'
+    LEFT JOIN settings s ON s.setting_key=CONCAT('announcement_meta:',n.id)
+      AND BINARY s.setting_key=BINARY CONCAT('announcement_meta:',n.id)
     WHERE n.deleted=0${publicOnly ? ' AND n.published=1' : ''}${id ? ' AND n.id=?' : ''}
     ORDER BY n.created_at DESC,n.id DESC,a.id ASC`, id ? [id] : []);
-  return rowsToAnnouncements(rows);
+  const announcements = rowsToAnnouncements(rows);
+  return publicOnly ? announcements.filter(item => item.archived === archived) : announcements;
+}
+async function saveMeta(conn, id, data, creating = false) {
+  const hasDate = Object.hasOwn(data, 'displayDate'), hasArchived = Object.hasOwn(data, 'archived');
+  if (!creating && !hasDate && !hasArchived) return;
+  const key = metaKey(id);
+  const [rows] = await conn.execute('SELECT setting_key,setting_value FROM settings WHERE setting_key=? FOR UPDATE', [key]);
+  if (rows.length > 1 || (rows.length && (rows[0].setting_key !== key || creating))) throw invalidMeta();
+  if (!hasDate && !hasArchived) return;
+  const meta = rows.length ? parseMeta(rows[0].setting_value) : { displayDate: null, archived: false };
+  if (hasDate) meta.displayDate = data.displayDate;
+  if (hasArchived) meta.archived = data.archived;
+  const value = JSON.stringify(meta);
+  if (rows.length) await conn.execute('UPDATE settings SET setting_value=? WHERE setting_key=? AND BINARY setting_key=BINARY ?', [value, key, key]);
+  else await conn.execute('INSERT INTO settings (setting_key,setting_value) VALUES (?,?)', [key, value]);
 }
 async function transaction(pool, fn) {
   const conn = await pool.getConnection(); let commitStarted = false, destroyed = false;
@@ -92,6 +138,8 @@ async function purgeParent(pool, id) {
     const [rows] = await conn.execute('SELECT id,stored_name FROM announcement_attachments WHERE announcement_id=? ORDER BY id FOR UPDATE', [id]);
     for (const row of rows) await unlinkStored(row.stored_name);
     await conn.execute('DELETE FROM announcement_attachments WHERE announcement_id=?', [id]);
+    const key = metaKey(id);
+    await conn.execute('DELETE FROM settings WHERE setting_key=? AND BINARY setting_key=BINARY ?', [key, key]);
     await conn.execute('DELETE FROM announcements WHERE id=? AND deleted=1', [id]);
   });
 }
@@ -119,12 +167,13 @@ export function startAnnouncementCleanup(pool = db) {
 
 export function createAnnouncementsRouter({ pool = db, authenticate = requireAdmin } = {}) {
   const router = Router();
-  router.get('/public/announcements', wrap(async (_req, res) => res.json({ ok: true, announcements: await list(pool, true) })));
+  router.get('/public/announcements', wrap(async (req, res) => res.json({ ok: true, announcements: await list(pool, true, null, req.query.archived === '1') })));
   router.get('/admin/announcements', authenticate, wrap(async (_req, res) => res.json({ ok: true, announcements: await list(pool, false) })));
   router.post('/admin/announcements', authenticate, expectedAdmin, wrap(async (req, res) => {
     const data = input(req.body);
     const result = await transaction(pool, async conn => {
       const [created] = await conn.execute('INSERT INTO announcements (title,body,published) VALUES (?,?,?)', [data.title, data.body, Number(data.published)]);
+      await saveMeta(conn, Number(created.insertId), data, true);
       return (await list(conn, false, Number(created.insertId)))[0];
     });
     res.status(201).json({ ok: true, announcement: result });
@@ -134,6 +183,7 @@ export function createAnnouncementsRouter({ pool = db, authenticate = requireAdm
     const result = await transaction(pool, async conn => {
       await lockParent(conn, id);
       await conn.execute('UPDATE announcements SET title=?,body=?,published=? WHERE id=?', [data.title, data.body, Number(data.published), id]);
+      await saveMeta(conn, id, data);
       return (await list(conn, false, id))[0];
     });
     res.json({ ok: true, announcement: result });

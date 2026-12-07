@@ -4,8 +4,8 @@ import './AdminAnnouncements.css';
 
 type Id = string | number;
 type Attachment = { id: Id; name: string; mime: string; size: number };
-type Announcement = { id: Id; title: string; body: string; published: boolean; createdAt: string; updatedAt: string; attachments: Attachment[] };
-type Draft = { id: Id | null; title: string; body: string; published: boolean };
+type Announcement = { id: Id; title: string; body: string; published: boolean; displayDate: string; archived: boolean; createdAt: string; updatedAt: string; attachments: Attachment[] };
+type Draft = { id: Id | null; title: string; body: string; published: boolean; displayDate: string; archived: boolean };
 type PendingFile = { key: string; file: File };
 type UploadMarker = { announcementId: Id; name: string; size: number; previousIds: string[] };
 type Notice = { kind: 'error' | 'success' | 'info'; text: string };
@@ -18,6 +18,7 @@ const validId = (id: unknown): id is Id => (typeof id === 'string' && id.length 
 const sameId = (a: Id, b: Id) => String(a) === String(b);
 const itemPath = (id: Id) => `${API}/${encodeURIComponent(String(id))}`;
 const attachmentPath = (id: Id) => `${API}/attachments/${encodeURIComponent(String(id))}`;
+const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const sizeText = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KiB` : `${(size / (1024 * 1024)).toFixed(1)} MiB`;
 function dateText(raw: string) {
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw;
@@ -31,8 +32,8 @@ function parseAttachment(value: unknown): Attachment {
 }
 function parseAnnouncement(value: unknown): Announcement {
   const a = value as Record<string, unknown> | null;
-  if (!a || !validId(a.id) || typeof a.title !== 'string' || typeof a.body !== 'string' || ![true, false, 0, 1, '0', '1'].includes(a.published as never) || typeof a.createdAt !== 'string' || typeof a.updatedAt !== 'string' || !Array.isArray(a.attachments)) throw new Error('La respuesta del servidor contiene una noticia incompleta.');
-  return { id: a.id, title: a.title, body: a.body, published: a.published === true || a.published === 1 || a.published === '1', createdAt: a.createdAt, updatedAt: a.updatedAt, attachments: a.attachments.map(parseAttachment) };
+  if (!a || !validId(a.id) || typeof a.title !== 'string' || typeof a.body !== 'string' || ![true, false, 0, 1, '0', '1'].includes(a.published as never) || typeof a.createdAt !== 'string' || typeof a.updatedAt !== 'string' || typeof a.displayDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(a.displayDate) || typeof a.archived !== 'boolean' || !Array.isArray(a.attachments)) throw new Error('La respuesta del servidor contiene una noticia incompleta.');
+  return { id: a.id, title: a.title, body: a.body, published: a.published === true || a.published === 1 || a.published === '1', displayDate: a.displayDate, archived: a.archived, createdAt: a.createdAt, updatedAt: a.updatedAt, attachments: a.attachments.map(parseAttachment) };
 }
 class RequestError extends Error { constructor(message: string, public status = 0) { super(message); } }
 async function request(path: string, userId: number, options: RequestInit = {}) {
@@ -108,9 +109,10 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
 
   const updateList = (announcement: Announcement) => setAnnouncements(current => {
     const exists = current.some(item => sameId(item.id, announcement.id));
-    return exists ? current.map(item => sameId(item.id, announcement.id) ? announcement : item) : [announcement, ...current];
+    const updated = exists ? current.map(item => sameId(item.id, announcement.id) ? announcement : item) : [announcement, ...current];
+    return updated.sort((a, b) => b.displayDate.localeCompare(a.displayDate) || Number(b.id) - Number(a.id));
   });
-  const jsonWrite = async (path: string, method: 'POST' | 'PUT', payload: { title: string; body: string; published: boolean }) => {
+  const jsonWrite = async (path: string, method: 'POST' | 'PUT', payload: { title: string; body: string; published: boolean; displayDate: string; archived: boolean }) => {
     const data = await request(path, userId, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     return parseAnnouncement(data.announcement);
   };
@@ -133,12 +135,12 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
   };
   const openCreate = () => {
     if (busy || createUncertain || readMarker(createKey)) return;
-    setForm({ id: null, title: '', body: '', published: false }); setFiles([]); setNotice(null);
+    setForm({ id: null, title: '', body: '', published: false, displayDate: today(), archived: false }); setFiles([]); setNotice(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const openEdit = (announcement: Announcement) => {
     if (busy) return;
-    setForm({ id: announcement.id, title: announcement.title, body: announcement.body, published: announcement.published }); setFiles([]); setNotice(null);
+    setForm({ id: announcement.id, title: announcement.title, body: announcement.body, published: announcement.published, displayDate: announcement.displayDate, archived: announcement.archived }); setFiles([]); setNotice(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   const save = async (event: FormEvent) => {
@@ -146,7 +148,7 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
     if (!form || inFlight.current || busy) return;
     if (!Number.isSafeInteger(userId) || userId < 1) { showError(new Error('No se pudo confirmar la identidad de administración.')); return; }
     const title = form.title.trim(), body = form.body.trim();
-    if (!title || !body) { setNotice({ kind: 'error', text: 'Indica el título y el texto de la noticia.' }); return; }
+    if (!title || !body || !form.displayDate) { setNotice({ kind: 'error', text: 'Indica el título, el texto y la fecha de la noticia.' }); return; }
     if (form.id === null && (createUncertain || readMarker(createKey))) { setCreateUncertain(true); return; }
     const marker = readMarker<UploadMarker>(uploadKey);
     if (marker && (files.length || (form.id != null && sameId(marker.announcementId, form.id)))) { setUploadUncertain(marker); setNotice({ kind: 'error', text: 'Revisa primero la subida pendiente de confirmación.' }); return; }
@@ -156,7 +158,7 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
     try {
       if (form.id === null) {
         setMarker(createKey, { pending: true }); setCreateUncertain(true);
-        current = await jsonWrite(API, 'POST', { title, body, published: false });
+        current = await jsonWrite(API, 'POST', { title, body, published: false, displayDate: form.displayDate, archived: form.archived });
         clearMarker(createKey); if (mounted.current) setCreateUncertain(false);
         if (!mounted.current) return;
         setForm({ ...form, id: current.id }); updateList(current);
@@ -164,7 +166,7 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
         if (!editing) throw new Error('La noticia ya no está en el listado. Actualiza antes de guardar.');
         // Nunca publicamos un borrador antes de terminar sus archivos.
         const initialPublished = editing.published && form.published;
-        current = await jsonWrite(itemPath(form.id), 'PUT', { title, body, published: initialPublished });
+        current = await jsonWrite(itemPath(form.id), 'PUT', { title, body, published: initialPublished, displayDate: form.displayDate, archived: form.archived });
         if (!sameId(current.id, form.id)) throw new Error('La respuesta corresponde a otra noticia.');
         if (!mounted.current) return;
         updateList(current);
@@ -185,7 +187,7 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
       }
       if (form.published && !current.published) {
         stage = 'publish';
-        current = await jsonWrite(itemPath(current.id), 'PUT', { title, body, published: true });
+        current = await jsonWrite(itemPath(current.id), 'PUT', { title, body, published: true, displayDate: form.displayDate, archived: form.archived });
         if (!current.published) throw new Error('El servidor no confirmó la publicación.');
         if (!mounted.current) return;
         updateList(current);
@@ -215,7 +217,7 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
     if (!window.confirm(publish ? '¿Publicar esta noticia? Será visible en la web pública, incluidos sus adjuntos.' : '¿Despublicar esta noticia? Pasará a ser un borrador privado.')) return;
     inFlight.current = true; setBusy(`toggle-${announcement.id}`); setNotice(null);
     try {
-      const updated = await jsonWrite(itemPath(announcement.id), 'PUT', { title: announcement.title, body: announcement.body, published: publish });
+      const updated = await jsonWrite(itemPath(announcement.id), 'PUT', { title: announcement.title, body: announcement.body, published: publish, displayDate: announcement.displayDate, archived: announcement.archived });
       if (!sameId(updated.id, announcement.id) || updated.published !== publish) throw new Error('El servidor no confirmó el cambio de visibilidad.');
       updateList(updated); setNotice({ kind: 'success', text: publish ? 'Noticia publicada: visible en la web pública.' : 'Noticia despublicada: el borrador es privado.' });
       if (form?.id != null && sameId(form.id, announcement.id)) setForm(null);
@@ -268,13 +270,14 @@ export default function AdminAnnouncements({ userId, onAccessError }: { userId: 
     {createUncertain && <section className="an-warning" role="alert"><h2><AlertTriangle size={19} /> Creación pendiente de revisión</h2><p>La respuesta no se confirmó. Puede que el borrador ya exista. Espera a que termine la operación, actualiza el listado y compruébalo antes de crear otro para evitar duplicados.</p><label><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} disabled={loading || !!loadError || !!busy} /> He revisado el listado actualizado.</label><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy} onClick={() => void refresh().catch(() => {})}><RefreshCw size={15} /> Actualizar listado</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!reviewed || loading || !!loadError || !!busy} onClick={acknowledgeCreate}>Confirmar revisión</button></div></section>}
     {uploadUncertain && <section className="an-warning" role="alert"><h2><AlertTriangle size={19} /> Subida pendiente de revisión</h2><p>No se confirmó «{uploadUncertain.name}» ({sizeText(uploadUncertain.size)}) en la noticia #{uploadUncertain.announcementId}. No se repetirá automáticamente. Espera a que termine la operación, actualiza el listado y revisa los adjuntos.</p>{uncertainAnnouncement ? <div className="an-review-files"><strong>Adjuntos actuales de «{uncertainAnnouncement.title}»:</strong>{uncertainAnnouncement.attachments.length ? <ul>{uncertainAnnouncement.attachments.map(a => <li key={String(a.id)}>{a.name} · {sizeText(a.size)}{candidates.some(c => sameId(c.id, a.id)) ? ' · coincidencia nueva' : ''}</li>)}</ul> : <p>Sin adjuntos registrados.</p>}</div> : !loading && !loadError ? <p>No se encuentra esa noticia en el listado; comprueba si se ha eliminado.</p> : null}<label><input type="checkbox" checked={reviewedUpload} onChange={e => setReviewedUpload(e.target.checked)} disabled={loading || !!loadError || !!busy} /> He comprobado la noticia y sus adjuntos en el listado actualizado.</label><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy} onClick={() => void refresh().catch(() => {})}><RefreshCw size={15} /> Actualizar listado</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!reviewedUpload || loading || !!loadError || !!busy} onClick={() => acknowledgeUpload(true)}>Ya está adjunto: no repetir</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!reviewedUpload || loading || !!loadError || !!busy} onClick={() => acknowledgeUpload(false)}>No está adjunto: permitir reintento</button></div></section>}
     {form && <section className="pv-card an-editor" aria-labelledby="an-editor-title"><div className="pv-card-head"><div><div className="pv-overline">{form.id === null ? 'NUEVA NOTICIA' : `NOTICIA #${form.id}`}</div><h2 id="an-editor-title">{form.id === null ? 'Crear noticia o comunicado' : 'Editar noticia o comunicado'}</h2></div><button type="button" className="pv-icon-button" aria-label="Cerrar edición" disabled={!!busy} onClick={() => { setForm(null); setFiles([]); }}><X size={19} /></button></div>
-      <form className="pv-form" onSubmit={save}><fieldset disabled={!!busy || (form.id === null && createUncertain)} className="an-fields"><label>Título<input required maxLength={200} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} /></label><label>Texto<textarea required rows={8} maxLength={100000} value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} /></label>
+      <form className="pv-form" onSubmit={save}><fieldset disabled={!!busy || (form.id === null && createUncertain)} className="an-fields"><label>Título<input required maxLength={200} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} /></label><label>Fecha de la noticia<input type="date" required value={form.displayDate} onChange={e => setForm({ ...form, displayDate: e.target.value })} /><small>Se mostrará en la web y determinará el orden de las noticias.</small></label><label>Texto<textarea required rows={8} maxLength={100000} value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} /></label>
+      <div className="an-publication"><label className="an-publication-choice"><input type="checkbox" checked={form.archived} onChange={e => setForm({ ...form, archived: e.target.checked })} /><span><strong>Noticia antigua</strong><small>Solo se mostrará al pulsar «Ver noticias antiguas» en la sección pública.</small></span></label></div>
       <div className="an-publication"><label className="an-publication-choice"><input type="checkbox" checked={form.published} onChange={e => setForm({ ...form, published: e.target.checked })} /><span><strong>Publicar en la web pública</strong><small>{form.published ? 'Al guardar, cualquier visitante podrá ver la noticia y sus adjuntos.' : 'Sin marcar, se guardará como borrador privado.'}</small></span></label>{editing?.published && <p>Esta noticia ya es pública: los archivos añadidos pueden ser visibles inmediatamente.</p>}{form.published && !editing?.published && <p>Se guardará primero como borrador; solo se publicará después de subir todos los archivos seleccionados.</p>}</div>
       <div className="an-attachments"><h3>Archivos adjuntos</h3><p>Imágenes JPG, PNG o WebP, PDF y documentos habituales. Máximo 8 MiB por archivo. El servidor puede aplicar restricciones adicionales.</p>{editing && (editing.attachments.length ? <ul className="an-file-list">{editing.attachments.map(attachment => <li key={String(attachment.id)}><FileText size={19} /><div className="an-file-details"><strong>{attachment.name}</strong><small>{sizeText(attachment.size)}{attachment.mime ? ` · ${attachment.mime}` : ''}</small></div><div className="an-file-actions"><a className="pv-btn pv-btn--secondary pv-btn--small" href={attachmentPath(attachment.id)} target="_blank" rel="noopener noreferrer" aria-label={`Ver ${attachment.name}`}><Eye size={15} /> Ver</a><a className="pv-btn pv-btn--secondary pv-btn--small" href={attachmentPath(attachment.id)} download={attachment.name} aria-label={`Descargar ${attachment.name}`}><Download size={15} /> Descargar</a><button type="button" className="pv-btn pv-btn--secondary pv-btn--small an-danger" disabled={uncertainForEditing} onClick={() => void removeAttachment(editing, attachment)} aria-label={`Eliminar ${attachment.name}`}><Trash2 size={15} /> Eliminar</button></div></li>)}</ul> : <p>No hay adjuntos guardados.</p>)}
       <label className="an-file-picker"><Upload size={17} /> Añadir imágenes o archivos<input type="file" multiple accept={ACCEPT} onChange={chooseFiles} /></label>{files.length > 0 && <><strong className="an-pending-title">Pendientes de subir</strong><ul className="an-file-list">{files.map(entry => <li key={entry.key}><FileText size={19} /><div className="an-file-details"><strong>{entry.file.name}</strong><small>{sizeText(entry.file.size)}</small></div><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" onClick={() => setFiles(current => current.filter(file => file.key !== entry.key))} aria-label={`Quitar ${entry.file.name} de los pendientes`}><X size={15} /> Quitar</button></li>)}</ul></>}</div>
       <div className="pv-actions"><button type="submit" className="pv-btn pv-btn--primary" disabled={uncertainForEditing || (!!uploadUncertain && files.length > 0)}>{busy === 'save' ? 'Guardando…' : form.published ? 'Guardar y publicar' : 'Guardar borrador'}</button><button type="button" className="pv-btn pv-btn--secondary" onClick={() => { setForm(null); setFiles([]); }}>Cancelar</button></div></fieldset></form></section>}
     <section className="pv-card an-list" aria-labelledby="an-list-title"><div className="an-list-head"><div><div className="pv-overline">CONTENIDOS</div><h2 id="an-list-title">Noticias y comunicados</h2></div><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy || loading} onClick={() => void refresh().catch(() => {})}><RefreshCw size={15} /> Actualizar</button></div>
-      {loading ? <p className="an-empty">Cargando noticias…</p> : loadError ? <div className="an-notice an-notice--error" role="alert">{loadError} <button type="button" className="an-inline-button" onClick={() => void refresh().catch(() => {})}>Reintentar</button></div> : !announcements.length ? <div className="an-empty"><Newspaper size={26} /><strong>Aún no hay noticias</strong><span>Las noticias y comunicados aparecerán aquí.</span></div> : <div className="an-items">{announcements.map(announcement => <article className="an-item" key={String(announcement.id)}><div className="an-item-heading"><div><span className={`an-status ${announcement.published ? 'an-status--published' : 'an-status--draft'}`}>{announcement.published ? 'Publicado · web pública' : 'Borrador · privado'}</span><h3>{announcement.title}</h3></div></div><p className="an-body">{announcement.body}</p><div className="an-meta"><span>Actualizado: {dateText(announcement.updatedAt)}</span><span>{announcement.attachments.length} {announcement.attachments.length === 1 ? 'adjunto' : 'adjuntos'}</span></div><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy} onClick={() => openEdit(announcement)}><Pencil size={15} /> Editar y gestionar adjuntos</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy || !!(uploadUncertain && sameId(uploadUncertain.announcementId, announcement.id))} onClick={() => void toggle(announcement)}>{announcement.published ? <LockKeyhole size={15} /> : <Eye size={15} />}{announcement.published ? 'Despublicar' : 'Publicar'}</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small an-danger" disabled={!!busy || !!(uploadUncertain && sameId(uploadUncertain.announcementId, announcement.id))} onClick={() => void removeAnnouncement(announcement)}><Trash2 size={15} /> Eliminar</button></div></article>)}</div>}
+      {loading ? <p className="an-empty">Cargando noticias…</p> : loadError ? <div className="an-notice an-notice--error" role="alert">{loadError} <button type="button" className="an-inline-button" onClick={() => void refresh().catch(() => {})}>Reintentar</button></div> : !announcements.length ? <div className="an-empty"><Newspaper size={26} /><strong>Aún no hay noticias</strong><span>Las noticias y comunicados aparecerán aquí.</span></div> : <div className="an-items">{announcements.map(announcement => <article className="an-item" key={String(announcement.id)}><div className="an-item-heading"><div><span className={`an-status ${announcement.published ? 'an-status--published' : 'an-status--draft'}`}>{announcement.published ? 'Publicado · web pública' : 'Borrador · privado'}</span>{announcement.archived && <span className="an-status an-status--draft">Noticia antigua</span>}<h3>{announcement.title}</h3></div></div><p className="an-body">{announcement.body}</p><div className="an-meta"><span>Fecha: {announcement.displayDate.split('-').reverse().join('/')}</span><span>Actualizado: {dateText(announcement.updatedAt)}</span><span>{announcement.attachments.length} {announcement.attachments.length === 1 ? 'adjunto' : 'adjuntos'}</span></div><div className="pv-actions"><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy} onClick={() => openEdit(announcement)}><Pencil size={15} /> Editar y gestionar adjuntos</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small" disabled={!!busy || !!(uploadUncertain && sameId(uploadUncertain.announcementId, announcement.id))} onClick={() => void toggle(announcement)}>{announcement.published ? <LockKeyhole size={15} /> : <Eye size={15} />}{announcement.published ? 'Despublicar' : 'Publicar'}</button><button type="button" className="pv-btn pv-btn--secondary pv-btn--small an-danger" disabled={!!busy || !!(uploadUncertain && sameId(uploadUncertain.announcementId, announcement.id))} onClick={() => void removeAnnouncement(announcement)}><Trash2 size={15} /> Eliminar</button></div></article>)}</div>}
     </section>
   </div>;
 }
