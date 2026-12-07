@@ -252,8 +252,13 @@ export function createAnnouncementsRouter({ pool = db, authenticate = requireAdm
       bytes = await file.readFile();
       if (isInlineImage(row.mime_type) && validateFile(row.original_name, bytes) !== row.mime_type) throw fileError(503, 'La imagen requiere revisión manual.');
     } finally { await file?.close().catch(() => {}); await opened.dir.close(); }
-    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'", 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
-    if (isInlineImage(row.mime_type)) res.set('Content-Disposition', 'inline').type(row.mime_type);
+    const isPdf = row.mime_type === 'application/pdf';
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': isPdf
+        ? "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        : "default-src 'none'; sandbox; frame-ancestors 'none'",
+      'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' });
+    if (isPdf || isInlineImage(row.mime_type)) res.set('Content-Disposition', 'inline').type(row.mime_type);
     else { res.attachment(row.original_name); res.type('application/octet-stream'); }
     res.send(bytes);
   }

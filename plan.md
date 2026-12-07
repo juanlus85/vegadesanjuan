@@ -1,3 +1,7 @@
+## Visualización de adjuntos en noticias
+
+Permitir ampliar las imágenes de noticias y descargarlas, sin mostrar sus nombres en la página pública. Abrir los PDF directamente en una nueva pestaña y mantener la descarga de otros documentos y la privacidad de los borradores. Conservar el diseño adaptable y controles accesibles.
+
 ## Fechas y noticias antiguas
 
 Administración podrá elegir la fecha que se muestra en cada noticia y marcarla o desmarcarla como antigua, sin afectar a los adjuntos ni a su publicación. Las noticias se ordenan por esa fecha, de más reciente a más antigua; las existentes sin fecha personalizada conservan su fecha anterior. La página pública muestra inicialmente las noticias normales y, al final, un botón «Ver noticias antiguas» que permite consultar las marcadas como antiguas, también ordenadas por fecha. Conservar los borradores privados y el diseño adaptable. Guardar los nuevos metadatos en la tabla de ajustes existente para evitar una migración adicional.

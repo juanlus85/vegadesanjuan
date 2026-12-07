@@ -1,3 +1,8 @@
+## Solicitud: imágenes y PDF en noticias
+
+- [x] Permitir ampliar o descargar las imágenes al pulsarlas, sin mostrar el nombre del archivo en la página pública de noticias. Comprobado con datos simulados; pendiente de despliegue.
+- [x] Abrir los PDF de las noticias directamente en una pestaña nueva, manteniendo la privacidad de los borradores y la descarga de otros archivos. Cabeceras comprobadas en entorno aislado; pendiente de comprobar el visor tras desplegar.
+
 ## Solicitud: fecha y archivo de noticias
 
 - [x] Permitir editar la fecha mostrada en las noticias, de modo que las noticias antiguas puedan aparecer en el orden correspondiente por fecha. Verificado con datos sintéticos en entorno aislado; falta desplegar en el VPS.

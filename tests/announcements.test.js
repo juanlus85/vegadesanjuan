@@ -72,8 +72,11 @@ test('comunicados: migración, acceso, publicación y borrado en MariaDB y archi
   assert.equal(response.status, 200);
   assert.equal((await (await fetch(`${base}/public/announcements`)).json()).announcements.length, 1);
   response = await fetch(`${base}/public/announcements/attachments/${first.id}`); assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-disposition'), /attachment/i); assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(response.headers.get('content-disposition'), /^inline/i); assert.match(response.headers.get('content-type'), /^application\/pdf/i);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), pdf);
+  response = await fetch(`${base}/public/announcements/attachments/${second.id}`); assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-disposition'), /^attachment/i);
   response = await post({ title: 'Actual sintética', body: 'Texto', published: true, displayDate: '2025-06-15', archived: false });
   assert.equal(response.status, 201); const current = (await response.json()).announcement;
   response = await post({ title: 'Antigua sintética', body: 'Texto', published: true, displayDate: '2001-03-22', archived: true });

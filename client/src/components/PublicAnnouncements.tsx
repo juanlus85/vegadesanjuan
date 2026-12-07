@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { CalendarDays, Download, FileText } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CalendarDays, Download, FileText, X } from 'lucide-react';
 import './PublicAnnouncements.css';
 
 type Attachment = { id: string; name: string; mime: string; size: number | null };
@@ -61,26 +61,48 @@ function attachmentSize(size: number | null): string {
   return `${new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 }).format(value)} ${unit}`;
 }
 
-function AnnouncementImage({ attachment }: { attachment: Attachment }) {
-  const [failed, setFailed] = useState(false);
-  return <figure className="announcements-image">
-    {failed ? <p>No se ha podido mostrar la imagen. Puedes intentar descargarla desde los archivos adjuntos.</p>
-      : <img src={attachmentUrl(attachment.id)} alt={`Imagen adjunta: ${attachment.name}`} loading="lazy" onError={() => setFailed(true)} />}
-    <figcaption>{attachment.name}</figcaption>
-  </figure>;
+function isImage(attachment: Attachment): boolean {
+  return ['image/jpeg', 'image/png', 'image/webp'].includes(attachment.mime);
 }
 
-function announcementList(announcements: Announcement[]) {
+function AnnouncementImage({ attachment, onOpen }: { attachment: Attachment; onOpen: (attachment: Attachment) => void }) {
+  const [failed, setFailed] = useState(false);
+  return <div className="announcements-image">
+    {failed ? <p role="status">No se ha podido mostrar la imagen. Puedes intentar descargarla desde los archivos adjuntos.</p>
+      : <button className="announcements-image-button" type="button" onClick={() => onOpen(attachment)} aria-label="Ampliar imagen adjunta"><img src={attachmentUrl(attachment.id)} alt="Imagen adjunta" loading="lazy" onError={() => setFailed(true)} /></button>}
+  </div>;
+}
+
+function attachmentLabel(attachment: Attachment): string {
+  if (isImage(attachment)) return 'Descargar imagen';
+  if (attachment.mime === 'application/pdf') return 'Abrir PDF en una pestaña nueva';
+  return 'Descargar archivo';
+}
+
+function announcementList(announcements: Announcement[], onOpenImage: (attachment: Attachment) => void) {
   return <div className="announcements-list">{announcements.map(announcement => {
     const date = announcementDate(announcement.displayDate);
-    const images = announcement.attachments.filter(attachment => ['image/jpeg', 'image/png', 'image/webp'].includes(attachment.mime));
+    const images = announcement.attachments.filter(isImage);
     return <article className="announcements-card" key={announcement.id}>
       <div className="announcements-card-heading"><p className="announcements-date"><CalendarDays size={16} aria-hidden="true" /><span>Fecha: {date.dateTime ? <time dateTime={date.dateTime}>{date.label}</time> : date.label}</span></p><h2>{announcement.title}</h2></div>
       <p className="announcements-body">{announcement.body}</p>
-      {images.length > 0 && <div className="announcements-images">{images.map(attachment => <AnnouncementImage key={attachment.id} attachment={attachment} />)}</div>}
-      {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => <li key={attachment.id}><a href={attachmentUrl(attachment.id)} download={attachment.name}><Download size={17} aria-hidden="true" /><span>Descargar {attachment.name}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>)}</ul></section>}
+      {images.length > 0 && <div className="announcements-images">{images.map(attachment => <AnnouncementImage key={attachment.id} attachment={attachment} onOpen={onOpenImage} />)}</div>}
+      {announcement.attachments.length > 0 && <section className="announcements-attachments" aria-label={`Archivos adjuntos de ${announcement.title}`}><h3><FileText size={18} aria-hidden="true" /> Archivos adjuntos</h3><ul>{announcement.attachments.map(attachment => { const pdf = attachment.mime === 'application/pdf'; return <li key={attachment.id}><a href={attachmentUrl(attachment.id)} {...(pdf ? { target: '_blank', rel: 'noreferrer' } : { download: attachment.name })} aria-label={attachmentLabel(attachment)}><Download size={17} aria-hidden="true" /><span>{attachmentLabel(attachment)}{attachmentSize(attachment.size) && <small> · {attachmentSize(attachment.size)}</small>}</span></a></li>; })}</ul></section>}
     </article>;
   })}</div>;
+}
+
+function ImageModal({ attachment, onClose }: { attachment: Attachment | null; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (attachment && dialogRef.current && !dialogRef.current.open) dialogRef.current.showModal();
+  }, [attachment]);
+  if (!attachment) return null;
+  return <dialog ref={dialogRef} className="announcements-modal" aria-labelledby="announcements-modal-title" onClose={onClose} onClick={event => { if (event.target === event.currentTarget) dialogRef.current?.close(); }}>
+    <div className="announcements-modal-heading"><h2 id="announcements-modal-title">Imagen ampliada</h2><button autoFocus className="announcements-modal-close" type="button" onClick={() => dialogRef.current?.close()} aria-label="Cerrar imagen ampliada"><X size={22} aria-hidden="true" /></button></div>
+    <img className="announcements-modal-image" src={attachmentUrl(attachment.id)} alt="Imagen adjunta ampliada" />
+    <a className="announcements-modal-download" href={attachmentUrl(attachment.id)} download={attachment.name}><Download size={17} aria-hidden="true" /> Descargar imagen</a>
+  </dialog>;
 }
 
 export default function PublicAnnouncements() {
@@ -91,6 +113,7 @@ export default function PublicAnnouncements() {
   const [archiveStatus, setArchiveStatus] = useState<Status>('loading');
   const [archivedAnnouncements, setArchivedAnnouncements] = useState<Announcement[]>([]);
   const [archiveAttempt, setArchiveAttempt] = useState(0);
+  const [selectedImage, setSelectedImage] = useState<Attachment | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -136,7 +159,7 @@ export default function PublicAnnouncements() {
         {status === 'loading' && <p className="announcements-state" role="status">Cargando noticias y comunicados…</p>}
         {status === 'error' && <div className="announcements-state announcements-error" role="alert"><p>No se han podido cargar las noticias y comunicados. Vuelve a intentarlo.</p><button type="button" onClick={() => setAttempt(value => value + 1)}>Reintentar</button></div>}
         {status === 'loaded' && announcements.length === 0 && <p className="announcements-state" role="status">Todavía no hay noticias ni comunicados actuales. Vuelve pronto.</p>}
-        {status === 'loaded' && announcements.length > 0 && announcementList(announcements)}
+        {status === 'loaded' && announcements.length > 0 && announcementList(announcements, setSelectedImage)}
         <button className="announcements-archive-toggle" type="button" aria-expanded={archiveOpen} aria-controls="announcements-archive" onClick={() => {
           if (!archiveOpen) { setArchiveStatus('loading'); setArchivedAnnouncements([]); }
           setArchiveOpen(!archiveOpen);
@@ -146,10 +169,11 @@ export default function PublicAnnouncements() {
             {archiveStatus === 'loading' && <p className="announcements-state" role="status">Cargando noticias antiguas…</p>}
             {archiveStatus === 'error' && <div className="announcements-state announcements-error" role="alert"><p>No se han podido cargar las noticias antiguas. Vuelve a intentarlo.</p><button type="button" onClick={() => { setArchiveStatus('loading'); setArchiveAttempt(value => value + 1); }}>Reintentar</button></div>}
             {archiveStatus === 'loaded' && archivedAnnouncements.length === 0 && <p className="announcements-state" role="status">No hay noticias antiguas.</p>}
-            {archiveStatus === 'loaded' && archivedAnnouncements.length > 0 && announcementList(archivedAnnouncements)}
+            {archiveStatus === 'loaded' && archivedAnnouncements.length > 0 && announcementList(archivedAnnouncements, setSelectedImage)}
           </>}
         </section>
       </div>
     </section>
+    <ImageModal attachment={selectedImage} onClose={() => setSelectedImage(null)} />
   </div>;
 }

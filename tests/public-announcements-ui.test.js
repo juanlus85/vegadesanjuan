@@ -23,6 +23,7 @@ function harness(fetcher) {
       if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
       return [states[i], value => { states[i] = typeof value === 'function' ? value(states[i]) : value; }];
     },
+    useRef(initial) { return { current: initial }; },
     useEffect(fn, deps) {
       const i = effectIndex++;
       if (!effects[i] || !deps.every((value, n) => Object.is(value, effects[i].deps[n]))) pending.push({ i, fn, deps });
@@ -69,9 +70,31 @@ test('publicaciones y todos sus archivos: texto escapado, imágenes permitidas y
   assert.match(html, /Noticias del barrio/); assert.match(html, /Primera línea\n&lt;script&gt;no ejecutar&lt;\/script&gt;\nTexto completo/);
   assert.doesNotMatch(html, /<script>|Borrador privado/);
   assert.match(html, /Fecha:.*12 de noviembre de 2026/);
-  for (const a of attachments) assert.match(html, new RegExp(`href="/api/public/announcements/attachments/${a.id}" download="${a.name.replace('.', '\\.')}"`));
+  for (const a of attachments.filter(a => a.mime !== 'application/pdf')) assert.match(html, new RegExp(`href="/api/public/announcements/attachments/${a.id}" download="${a.name.replace('.', '\\.')}"`));
+  assert.match(html, /href="\/api\/public\/announcements\/attachments\/13" target="_blank" rel="noreferrer"/);
+  assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /foto\.jpg|plano\.png|barrio\.webp|informe\.pdf|vector\.svg/);
   for (const id of [10, 11, 12]) assert.match(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
   for (const id of [13, 14]) assert.doesNotMatch(html, new RegExp(`<img src="/api/public/announcements/attachments/${id}"`));
+  h.unmount();
+});
+
+test('al pulsar una imagen aparece el visor con opción de descarga', async () => {
+  const h = harness(async () => json({ ok: true, announcements: [item({ attachments: [{ id: 10, name: 'foto.jpg', mime: 'image/jpeg', size: 120 }] })] }));
+  h.render(); h.commit(); await turn();
+  let tree = h.render();
+  const image = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'AnnouncementImage')[0];
+  assert.ok(image);
+  const open = findAll(image.type(image.props), node => node.type === 'button')[0];
+  assert.ok(open); open.props.onClick();
+  tree = h.render();
+  const modal = findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0];
+  assert.equal(modal.props.attachment.id, '10');
+  const html = renderToStaticMarkup(modal.type(modal.props));
+  assert.match(html, /<dialog/); assert.match(html, /Imagen ampliada/);
+  assert.match(html, /href="\/api\/public\/announcements\/attachments\/10" download="foto\.jpg"/);
+  modal.props.onClose();
+  tree = h.render();
+  assert.equal(findAll(tree, node => typeof node.type === 'function' && node.type.name === 'ImageModal')[0].props.attachment, null);
   h.unmount();
 });
 
