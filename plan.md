@@ -1,3 +1,7 @@
+## Evitar el destello de portada al cargar
+
+Mantener el contenido inicial disponible para navegadores sin JavaScript y para rastreadores, pero cubrirlo visualmente con una pantalla de carga ligera y adaptable hasta que React muestre la sección solicitada. Si la aplicación no arranca, ofrecer una opción de recarga; no alterar rutas ni datos.
+
 ## Botón opcional en noticias
 
 Permitir que administración indique opcionalmente el texto y enlace de un botón por noticia; mostrarlo al final del texto público. El botón se conserva al editar o publicar, se puede retirar dejando ambos campos vacíos y solo admite enlaces web o rutas internas válidas. Guardar los valores con los metadatos existentes sin alterar el esquema ni la privacidad de los borradores.

@@ -1,3 +1,7 @@
+## Solicitud: destello al cargar secciones
+
+- [x] Evitar que al abrir una sección aparezca brevemente la portada inicial sin el formato de la aplicación; mostrar una carga discreta y conservar el contenido alternativo si JavaScript está desactivado. Comprobado localmente; pendiente de despliegue.
+
 ## Solicitud: botón en noticias
 
 - [x] Permitir añadir, editar o quitar un botón opcional al final del texto de cada noticia, definiendo su texto y el enlace desde administración; conservar las noticias existentes sin botón y los borradores privados. Verificado con pruebas aisladas y compilación; pendiente de despliegue.

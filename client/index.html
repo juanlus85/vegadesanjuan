@@ -15,10 +15,15 @@
     <link rel="icon" type="image/png" href="/assets/logo-original.png" />
     <style>
       #initial-content{max-width:68rem;margin:4rem auto;padding:0 1.5rem;font-family:system-ui,sans-serif;color:#123e55;line-height:1.6}#initial-content h1{font-family:Georgia,serif;font-size:clamp(2.5rem,6vw,5rem);line-height:1.05}#initial-content a{color:#005d72}
+      #startup-loader{position:fixed;z-index:2147483647;inset:0;display:grid;place-items:center;padding:24px;background:#f7fbf8;color:#0b4358;text-align:center;font:16px/1.5 system-ui,sans-serif}
+      #startup-loader p{margin:0}#startup-loader .startup-name{margin:4px 0 18px;font:400 clamp(28px,6vw,40px)/1.1 Georgia,serif}#startup-loader .startup-label{color:#008b78;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}#startup-loader .startup-status{color:#52736a;font-size:14px}
+      #startup-help{visibility:hidden;margin-top:22px!important;font-size:14px;animation:startup-help 0s 12s forwards}#startup-help a{color:#006b5d;font-weight:700}@keyframes startup-help{to{visibility:visible}}
     </style>
+    <noscript><style>#startup-loader{display:none}</style></noscript>
   </head>
   <body>
     <div id="root">
+      <div id="startup-loader" role="status" aria-live="polite"><div><p class="startup-label">Asociación de Vecinos</p><p class="startup-name">Vega de San Juan</p><p class="startup-status">Cargando…</p><p id="startup-help">Si la página tarda demasiado, <a href="">vuelve a intentarlo</a>.</p></div></div>
       <main id="initial-content">
         <p>San Juan de Aznalfarache, Sevilla · Desde 2011</p>
         <h1>Un barrio que nos une.</h1>
