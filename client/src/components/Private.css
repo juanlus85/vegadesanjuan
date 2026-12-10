@@ -132,3 +132,12 @@
 .pv-member-sheet-row { border-top: 1px solid #edf1ef; color: #536b62; font-size: 12px; }
 .pv-member-sheet-row strong { color: #344f55; }
 @media (max-width: 600px) { .pv-member-sheet-head, .pv-member-sheet-row { min-width: 500px; grid-template-columns: minmax(190px, 1.4fr) minmax(110px, .8fr) minmax(150px, 1fr); } }
+
+.pv-family-profile-section { margin-top: 24px; padding-top: 22px; border-top: 1px solid #e5ece8; }
+.pv-family-profile-section h3 { margin-top: 20px; }
+
+.pv-family-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 22px; padding: 14px; border: 1px solid #e5ece8; border-radius: 9px; background: #f8fbf8; }
+.pv-family-summary div { min-width: 0; display: grid; gap: 3px; }
+.pv-family-summary strong { color: #71877d; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.pv-family-summary span { overflow-wrap: anywhere; color: #344f55; font-size: 12px; }
+@media (max-width: 600px) { .pv-family-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
