@@ -645,14 +645,20 @@ router.get('/admin/overview', requireAdmin, wrap(async (_req, res) => {
 }));
 router.get('/admin/families', requireAdmin, wrap(async (_req, res) => {
   const [families] = await db.query(`SELECT f.id, f.address, f.phone, f.status, f.payment_method, f.created_at, f.updated_at,
-    u.id AS user_id, COALESCE(u.name, fm2.name) AS name, u.email AS email,
-    COALESCE(fm.member_count, 0) AS member_count, pref.payment_preference
+    u.id AS user_id, COALESCE(u.name, fm2.name) AS name, COALESCE(u.email, afc.contact_email) AS email,
+    COALESCE(fm.member_count, 0) AS member_count, pref.payment_preference,
+    c2026.status AS charge_2026_status, c2026.amount_cents AS charge_2026_amount_cents,
+    c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents,
+    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference
     FROM families f
     LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id
     LEFT JOIN users u ON u.id = fu.first_user_id
     LEFT JOIN (SELECT family_id, COUNT(*) AS member_count, MIN(id) AS first_member_id FROM family_members GROUP BY family_id) fm ON fm.family_id = f.id
     LEFT JOIN family_members fm2 ON fm2.id = fm.first_member_id
     LEFT JOIN family_payment_preferences pref ON pref.family_id = f.id
+    LEFT JOIN admin_family_contacts afc ON afc.family_id = f.id
+    LEFT JOIN charges c2026 ON c2026.family_id = f.id AND c2026.kind = 'annual' AND c2026.year = 2026
+    LEFT JOIN charges c2027 ON c2027.family_id = f.id AND c2027.kind = 'annual' AND c2027.year = 2027
     ORDER BY f.created_at DESC, f.id DESC`);
   res.json({ ok: true, families });
 }));
@@ -1141,12 +1147,20 @@ router.put('/admin/settings', requireAdmin, wrap(async (req, res) => {
 
 const exports = {
   families: [`SELECT f.id, f.address, f.phone, f.status, f.payment_method, f.created_at,
-    u.name AS account_name, u.email AS account_email, pref.payment_preference
+    u.name AS account_name, COALESCE(u.email, afc.contact_email) AS account_email, pref.payment_preference,
+    COALESCE(fm.member_count, 0) AS member_count,
+    c2026.status AS charge_2026_status, c2026.amount_cents AS charge_2026_amount_cents,
+    c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents,
+    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference
     FROM families f
     LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id
     LEFT JOIN users u ON u.id = fu.first_user_id
     LEFT JOIN family_payment_preferences pref ON pref.family_id = f.id
-    ORDER BY f.id`, ['id','address','phone','status','payment_method','created_at','account_name','account_email','payment_preference']],
+    LEFT JOIN admin_family_contacts afc ON afc.family_id = f.id
+    LEFT JOIN (SELECT family_id, COUNT(*) AS member_count FROM family_members GROUP BY family_id) fm ON fm.family_id = f.id
+    LEFT JOIN charges c2026 ON c2026.family_id = f.id AND c2026.kind = 'annual' AND c2026.year = 2026
+    LEFT JOIN charges c2027 ON c2027.family_id = f.id AND c2027.kind = 'annual' AND c2027.year = 2027
+    ORDER BY f.id`, ['id','address','phone','status','payment_method','created_at','account_name','account_email','payment_preference','member_count','charge_2026_status','charge_2026_amount_cents','charge_2027_status','charge_2027_amount_cents','charge_2027_paid_at','charge_2027_paid_reference']],
   members: [`SELECT fm.id, fm.family_id, fm.name, fm.relationship, fm.created_at, DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date FROM family_members fm LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id ORDER BY fm.family_id, fm.id`, ['id','family_id','name','relationship','created_at','birth_date']],
   charges: ['SELECT id, family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, marked_by, created_at FROM charges ORDER BY family_id, id', ['id','family_id','kind','year','description','amount_cents','due_date','status','paid_at','paid_reference','marked_by','created_at']],
   payments: ['SELECT id, family_id, charge_id, ticket_order_id, amount_cents, provider, status, reference, paid_at, created_at FROM payments ORDER BY family_id, id', ['id','family_id','charge_id','ticket_order_id','amount_cents','provider','status','reference','paid_at','created_at']],
