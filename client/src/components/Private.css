@@ -125,3 +125,10 @@
 @media (max-width: 600px) {
   .pv-event-grid:has(> .pv-event-card > .pv-event-admin-status) { grid-template-columns: 1fr; }
 }
+
+.pv-member-sheet { overflow-x: auto; border: 1px solid #e5ece8; border-radius: 9px; }
+.pv-member-sheet-head, .pv-member-sheet-row { min-width: 560px; display: grid; grid-template-columns: minmax(220px, 1.5fr) minmax(130px, .8fr) minmax(170px, 1fr); gap: 16px; align-items: center; padding: 12px 15px; }
+.pv-member-sheet-head { color: #71877d; background: #f4f8f5; font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.pv-member-sheet-row { border-top: 1px solid #edf1ef; color: #536b62; font-size: 12px; }
+.pv-member-sheet-row strong { color: #344f55; }
+@media (max-width: 600px) { .pv-member-sheet-head, .pv-member-sheet-row { min-width: 500px; grid-template-columns: minmax(190px, 1.4fr) minmax(110px, .8fr) minmax(150px, 1fr); } }
