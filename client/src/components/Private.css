@@ -141,3 +141,12 @@
 .pv-family-summary strong { color: #71877d; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
 .pv-family-summary span { overflow-wrap: anywhere; color: #344f55; font-size: 12px; }
 @media (max-width: 600px) { .pv-family-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+@media print {
+  body * { visibility: hidden !important; }
+  #family-members-panel, #family-members-panel * { visibility: visible !important; }
+  #family-members-panel { position: absolute !important; inset: 0 !important; width: 100% !important; margin: 0 !important; border: 0 !important; box-shadow: none !important; }
+  #family-members-panel .pv-no-print { display: none !important; }
+  #family-members-panel .pv-member-sheet { overflow: visible !important; }
+  #family-members-panel .pv-member-sheet-head, #family-members-panel .pv-member-sheet-row { min-width: 0 !important; }
+}
