@@ -374,7 +374,7 @@ function Register() {
     if (!privacy) { setNotice({ kind: 'error', message: 'Debes aceptar el tratamiento de datos para solicitar el alta.' }); return; }
     setBusy(true);
     try {
-      const result = await request('/api/auth/register/v2', { method: 'POST', redirect: 'error', body: JSON.stringify({ name: name.trim(), email: email.trim(), password, phone: phone.trim(), address: address.trim(), privacyAccepted: privacy, birthDate, paymentPreference, ...household, members: members.map(member => ({ name: member.name.trim(), relationship: member.relationship.trim(), birthDate: member.birthDate })) }) }, 201, true);
+      const result = await request('/api/auth/register/v2', { method: 'POST', redirect: 'error', body: JSON.stringify({ name: name.trim(), email: email.trim(), password, phone: phone.trim(), address: address.trim(), privacyAccepted: privacy, birthDate, paymentPreference, ...household, members: members.map(member => ({ name: member.name.trim(), relationship: member.relationship.trim(), birthDate: member.birthDate })), hasTransferProof: !!proofFile }) }, 201, true);
       const identity = confirmedRegistrationIdentity(result);
       if (!identity) {
         setPassword(''); setConfirm(''); setDone('unconfirmed'); window.scrollTo(0, 0);

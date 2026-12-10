@@ -106,7 +106,7 @@ function secondEmailOf(value) {
   return email;
 }
 function registrationV2Of(data, members) {
-  onlyKeys(data, ['name', 'email', 'password', 'phone', 'address', 'birthDate', 'paymentPreference', 'privacyAccepted', 'members', 'secondAssociate', 'children', 'comments'], 'El alta');
+  onlyKeys(data, ['name', 'email', 'password', 'phone', 'address', 'birthDate', 'paymentPreference', 'privacyAccepted', 'members', 'secondAssociate', 'children', 'comments', 'hasTransferProof'], 'El alta');
   const second = data.secondAssociate;
   onlyKeys(second, ['enabled', 'name', 'surname', 'phone', 'email', 'birthDate'], 'El segundo asociado');
   if (typeof second.enabled !== 'boolean') bad('Indica si hay un segundo asociado.');
@@ -125,9 +125,10 @@ function registrationV2Of(data, members) {
     return { name: optionalV2Text(child.name, 'El nombre del hijo', 160), birthDate: birthDateOf(child.birthDate, { optional: true }) };
   });
   if (1 + members.length + Number(second.enabled) + children.length > 100) bad('La familia no puede tener más de 100 personas.');
+  if (data.hasTransferProof !== undefined && typeof data.hasTransferProof !== 'boolean') bad('El justificante de pago no es válido.');
   const comments = data.comments === undefined ? '' : data.comments;
   if (typeof comments !== 'string' || comments.length > 2000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(comments)) bad('Los comentarios no son válidos.');
-  return { second: { enabled: second.enabled, name, surname, combinedName, phone, email, birthDate }, children, comments };
+  return { second: { enabled: second.enabled, name, surname, combinedName, phone, email, birthDate }, children, comments, hasTransferProof: data.hasTransferProof === true };
 }
 const familyRequired = req => {
   if (!req.session.familyId) throw new HttpError(403, 'Tu cuenta no tiene una familia asociada.');
@@ -217,6 +218,36 @@ function registrationInputOf(req, version) {
   return { name, email, password, birthDate, paymentPreference, address, phone, members, v2 };
 }
 
+async function notifyNewRegistration(input, familyId) {
+  try {
+    const settings = await getSettings();
+    if (!mailConfigured(settings, true)) return;
+    const recipients = String(settings.contactRecipients).split(',').map(item => item.trim()).filter(Boolean);
+    const v2 = input.v2;
+    const lines = [
+      'Solicitud de Asociado: Se ha recibido una nueva solicitud', '',
+      `Familia #${familyId}`, '',
+      'DATOS DEL TITULAR', `Nombre: ${input.name}`, `Fecha de nacimiento: ${birthDateTextForMail(input.birthDate)}`,
+      `Teléfono: ${input.phone || 'No indicado'}`, `Email: ${input.email}`, '',
+      'SEGUNDO ASOCIADO', v2.second.enabled ? `Nombre: ${v2.second.combinedName || 'No indicado'}\nTeléfono: ${v2.second.phone || 'No indicado'}\nEmail: ${v2.second.email || 'No indicado'}\nFecha de nacimiento: ${birthDateTextForMail(v2.second.birthDate)}` : 'No indicado', '',
+      'HIJOS CONVIVIENTES', ...(v2.children.filter(child => child.name.trim()).length ? v2.children.filter(child => child.name.trim()).map((child, index) => `${index + 1}. ${child.name} · nacimiento: ${birthDateTextForMail(child.birthDate)}`) : ['No indicados']), '',
+      'DIRECCIÓN', input.address, '',
+      'OTRAS PERSONAS DE LA FAMILIA', ...(input.members.length ? input.members.map(member => `${member.name} · ${member.relationship} · nacimiento: ${birthDateTextForMail(member.birthDate)}`) : ['No indicadas']), '',
+      'PAGO', `Método solicitado: ${input.paymentPreference === 'manual' ? 'Transferencia / gestión manual' : input.paymentPreference}`, `Justificante seleccionado: ${v2.hasTransferProof ? 'Sí (se adjuntará para revisión)' : 'No'}`, '',
+      'COMENTARIOS', v2.comments || 'No indicados', '',
+      'La solicitud queda pendiente de revisión y aprobación por la asociación.'
+    ];
+    await sendMail({ to: recipients, replyTo: input.email, subject: 'Solicitud de Asociado: Se ha recibido una nueva solicitud', text: lines.join('\n'), settings });
+  } catch (error) {
+    console.error('No se pudo enviar el aviso de nueva alta:', error?.code || error?.name || 'error');
+  }
+}
+function birthDateTextForMail(value) {
+  if (!value) return 'No indicada';
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : String(value);
+}
+
 async function register(req, res, version) {
   let input;
   try {
@@ -256,6 +287,7 @@ async function register(req, res, version) {
     return { id: u.insertId, family_id: f.insertId, role: 'member' };
   });
   await startSession(req, user);
+  if (version === 2) await notifyNewRegistration(input, user.family_id);
   return res.status(201).json({ ok: true, ...(version === 2 ? { registrationVersion: 2 } : {}), ...await sessionProfile(user.id) });
 }
 router.post('/auth/register', registerLimit, wrap((req, res) => register(req, res, 1)));
