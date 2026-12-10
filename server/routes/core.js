@@ -418,7 +418,7 @@ async function readRegistrationDetails(executor, familyId) {
     DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date
     FROM family_members fm JOIN member_registration_contacts rc ON rc.member_id = fm.id
     LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id
-    WHERE fm.family_id = ? ORDER BY fm.id`, [familyId]);
+    WHERE fm.family_id = ? AND NOT (fm.relationship = 'Hijo/a' AND TRIM(COALESCE(fm.name, '')) = '') ORDER BY fm.id`, [familyId]);
   const contact = contacts[0];
   // The associated member may have been deleted later; do not invent its former details.
   return { registrationVersion: 2, comments: details[0].comments, secondAssociate: {
@@ -470,7 +470,7 @@ async function memberSummary(req, res, version) {
     const [members] = await conn.execute(`SELECT fm.id, fm.family_id, fm.name, fm.relationship, fm.created_at,
       DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date
       FROM family_members fm LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id
-      WHERE fm.family_id = ? ORDER BY fm.id`, [familyId]);
+      WHERE fm.family_id = ? AND NOT (fm.relationship = 'Hijo/a' AND TRIM(COALESCE(fm.name, '')) = '') ORDER BY fm.id`, [familyId]);
     const [charges] = await conn.execute('SELECT id, family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, created_at FROM charges WHERE family_id = ? ORDER BY due_date DESC, id DESC', [familyId]);
     const [payments] = await conn.execute('SELECT id, family_id, charge_id, ticket_order_id, amount_cents, provider, status, reference, paid_at, created_at FROM payments WHERE family_id = ? ORDER BY created_at DESC, id DESC', [familyId]);
     const [historicalStanding] = await conn.execute('SELECT year, status, source, recorded_by AS recordedBy, recorded_at AS recordedAt FROM historical_standing WHERE family_id = ? ORDER BY year DESC', [familyId]);
@@ -649,7 +649,8 @@ router.get('/admin/families', requireAdmin, wrap(async (_req, res) => {
     COALESCE(fm.member_count, 0) AS member_count, pref.payment_preference,
     c2026.status AS charge_2026_status, c2026.amount_cents AS charge_2026_amount_cents,
     c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents,
-    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference
+    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference,
+    EXISTS (SELECT 1 FROM transfer_proofs tp WHERE tp.family_id = f.id) AS payment_proof_attached
     FROM families f
     LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id
     LEFT JOIN users u ON u.id = fu.first_user_id
@@ -669,7 +670,7 @@ router.get('/admin/families/:id/members', requireAdmin, wrap(async (req, res) =>
   const [members] = await db.execute(`SELECT fm.id, fm.name, fm.relationship,
     DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date
     FROM family_members fm LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id
-    WHERE fm.family_id = ? ORDER BY fm.id`, [familyId]);
+    WHERE fm.family_id = ? AND NOT (fm.relationship = 'Hijo/a' AND TRIM(COALESCE(fm.name, '')) = '') ORDER BY fm.id`, [familyId]);
   res.set('Cache-Control', 'private, no-store');
   res.json({ ok: true, members });
 }));
@@ -1151,7 +1152,8 @@ const exports = {
     COALESCE(fm.member_count, 0) AS member_count,
     c2026.status AS charge_2026_status, c2026.amount_cents AS charge_2026_amount_cents,
     c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents,
-    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference
+    c2027.paid_at AS charge_2027_paid_at, c2027.paid_reference AS charge_2027_paid_reference,
+    EXISTS (SELECT 1 FROM transfer_proofs tp WHERE tp.family_id = f.id) AS payment_proof_attached
     FROM families f
     LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id
     LEFT JOIN users u ON u.id = fu.first_user_id
@@ -1160,8 +1162,8 @@ const exports = {
     LEFT JOIN (SELECT family_id, COUNT(*) AS member_count FROM family_members GROUP BY family_id) fm ON fm.family_id = f.id
     LEFT JOIN charges c2026 ON c2026.family_id = f.id AND c2026.kind = 'annual' AND c2026.year = 2026
     LEFT JOIN charges c2027 ON c2027.family_id = f.id AND c2027.kind = 'annual' AND c2027.year = 2027
-    ORDER BY f.id`, ['id','address','phone','status','payment_method','created_at','account_name','account_email','payment_preference','member_count','charge_2026_status','charge_2026_amount_cents','charge_2027_status','charge_2027_amount_cents','charge_2027_paid_at','charge_2027_paid_reference']],
-  members: [`SELECT fm.id, fm.family_id, fm.name, fm.relationship, fm.created_at, f.address, f.phone, f.status AS family_status, COALESCE(afc.contact_email, u.email) AS contact_email, c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents, DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date FROM family_members fm JOIN families f ON f.id = fm.family_id LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id LEFT JOIN admin_family_contacts afc ON afc.family_id = f.id LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id LEFT JOIN users u ON u.id = fu.first_user_id LEFT JOIN charges c2027 ON c2027.family_id = f.id AND c2027.kind = 'annual' AND c2027.year = 2027 ORDER BY fm.family_id, fm.id`, ['id','family_id','name','relationship','birth_date','address','phone','family_status','contact_email','charge_2027_status','charge_2027_amount_cents']],
+    ORDER BY f.id`, ['id','address','phone','status','payment_method','created_at','account_name','account_email','payment_preference','member_count','charge_2026_status','charge_2026_amount_cents','charge_2027_status','charge_2027_amount_cents','charge_2027_paid_at','charge_2027_paid_reference','payment_proof_attached']],
+  members: [`SELECT fm.id, fm.family_id, fm.name, fm.relationship, fm.created_at, f.address, f.phone, f.status AS family_status, COALESCE(afc.contact_email, u.email) AS contact_email, c2027.status AS charge_2027_status, c2027.amount_cents AS charge_2027_amount_cents, EXISTS (SELECT 1 FROM transfer_proofs tp WHERE tp.family_id = f.id) AS payment_proof_attached, DATE_FORMAT(bd.birth_date, '%Y-%m-%d') AS birth_date FROM family_members fm JOIN families f ON f.id = fm.family_id LEFT JOIN member_birth_dates bd ON bd.member_id = fm.id LEFT JOIN admin_family_contacts afc ON afc.family_id = f.id LEFT JOIN (SELECT family_id, MIN(id) AS first_user_id FROM users WHERE family_id IS NOT NULL GROUP BY family_id) fu ON fu.family_id = f.id LEFT JOIN users u ON u.id = fu.first_user_id LEFT JOIN charges c2027 ON c2027.family_id = f.id AND c2027.kind = 'annual' AND c2027.year = 2027 WHERE NOT (fm.relationship = 'Hijo/a' AND TRIM(COALESCE(fm.name, '')) = '') ORDER BY fm.family_id, fm.id`, ['id','family_id','name','relationship','birth_date','address','phone','family_status','contact_email','charge_2027_status','charge_2027_amount_cents','payment_proof_attached']],
   charges: ['SELECT id, family_id, kind, year, description, amount_cents, due_date, status, paid_at, paid_reference, marked_by, created_at FROM charges ORDER BY family_id, id', ['id','family_id','kind','year','description','amount_cents','due_date','status','paid_at','paid_reference','marked_by','created_at']],
   payments: ['SELECT id, family_id, charge_id, ticket_order_id, amount_cents, provider, status, reference, paid_at, created_at FROM payments ORDER BY family_id, id', ['id','family_id','charge_id','ticket_order_id','amount_cents','provider','status','reference','paid_at','created_at']],
   'registration-comments': ['SELECT family_id, comments, second_associate_enabled FROM family_registration_details ORDER BY family_id', ['family_id','comments','second_associate_enabled']],
