@@ -173,26 +173,33 @@ export default function PublicCarteroReal() {
       store(item); setSaved(item); void reserve(item);
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo preparar la solicitud.'); }
   }
-  async function uploadProof() {
-    if (!saved?.order || statusCheck !== 'verified' || !['pending','needs_review'].includes(saved.order.status) || saved.proofAttempted || !file || busy || operationInFlight.current) return;
-    if (file.size < 1 || file.size > 8 * 1024 * 1024) { setError('El archivo debe ocupar como máximo 8 MiB.'); return; }
-    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(file.type)) { setError('Selecciona un PDF, JPEG o PNG.'); return; }
+  async function uploadProof(itemOverride?: Saved): Promise<boolean> {
+    const item = itemOverride || saved;
+    if (!item?.order || statusCheck !== 'verified' || !['pending','needs_review'].includes(item.order.status) || item.proofAttempted || !file || busy || operationInFlight.current) return false;
+    if (file.size < 1 || file.size > 8 * 1024 * 1024) { setError('El archivo debe ocupar como máximo 8 MiB.'); return false; }
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(file.type)) { setError('Selecciona un PDF, JPEG o PNG.'); return false; }
     operationInFlight.current = true;
-    const attempted: Saved = { ...saved, proofAttempted: true, proofMessage: 'Resultado de la subida pendiente de comprobación. No repitas la subida sin consultar con administración.' };
-    try { store(attempted); setSaved(attempted); } catch { operationInFlight.current = false; setError('No se puede guardar el estado de la subida; no se ha iniciado.'); return; }
+    const attempted: Saved = { ...item, proofAttempted: true, proofMessage: 'Resultado de la subida pendiente de comprobación. No repitas la subida sin consultar con administración.' };
+    try { store(attempted); setSaved(attempted); } catch { operationInFlight.current = false; setError('No se puede guardar el estado de la subida; no se ha iniciado.'); return false; }
     setBusy(true); setError('');
     try {
-      const data = await readJson(await fetch(`/api/public/cartero/orders/${encodeURIComponent(saved.body.requestKey)}/proof`, {
+      const data = await readJson(await fetch(`/api/public/cartero/orders/${encodeURIComponent(item.body.requestKey)}/proof`, {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-Requested-With': 'XMLHttpRequest', 'X-Cartero-Token': saved.token }, body: file,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Requested-With': 'XMLHttpRequest', 'X-Cartero-Token': item.token }, body: file,
       }));
       const next = { ...attempted, proofMessage: data.message || 'Archivo recibido. Su recepción no confirma el pago.' };
-      store(next); setSaved(next); setFile(null);
+      store(next); setSaved(next); setFile(null); return true;
     } catch (e) {
       const next = { ...attempted, proofMessage: `No se pudo confirmar la subida: ${e instanceof Error ? e.message : 'resultado desconocido'}. La reserva es independiente; no la repitas ni reenvíes el archivo sin consultar con administración.` };
       try { store(next); } catch { /* la marca de intento anterior ya estaba guardada */ }
-      setSaved(next);
+      setSaved(next); return false;
     } finally { operationInFlight.current = false; setBusy(false); }
+  }
+  async function finishReservation() {
+    if (!saved || busy || statusCheck !== 'verified') return;
+    if (file && canUpload && !saved.proofAttempted && !(await uploadProof(saved))) return;
+    try { statusGeneration.current++; sessionStorage.removeItem(STORAGE_KEY); setSaved(null); setFields(blank); setFile(null); setError(''); setMessage(order?.status === 'paid' ? 'Gracias por su reserva. El pago está confirmado. Nos vemos en el evento.' : order?.status === 'pending' || order?.status === 'needs_review' ? 'Gracias por su solicitud. La reserva queda pendiente de comprobación. Las entradas no están garantizadas hasta su confirmación.' : 'Gracias. La solicitud no está confirmada. Contacte con la asociación si tiene dudas.'); setFinished(true); }
+    catch { setError('No se han podido borrar los datos temporales de esta pestaña.'); }
   }
   const order = saved?.order;
   const confirmedPayable = !!order && statusCheck === 'verified' && order.status === 'pending';
@@ -222,12 +229,9 @@ export default function PublicCarteroReal() {
         {confirmedPayable && !destinationMatches && <p className="cartero-alert" role="alert">No pagues: no se puede verificar que el destino coincida con el mostrado al solicitar la reserva. Consulta con administración.</p>}
         {confirmedPayable && destinationMatches && <>{order.paymentMethod === 'transfer' ? <p>Transferencia al IBAN <strong>{order.iban}</strong>.{order.iban === associationIban && <> Titular: <strong>ASOC DE VECINOS VEGA DE SAN JUAN</strong>.</>}</p> : <p>Bizum al destino del evento: <strong>{order.bizumDestination}</strong>.</p>}<p>Concepto: <strong>{paymentConcept}</strong>.</p></>}
         {canUpload && <div className="cartero-alert cartero-proof-notice"><strong>Para confirmar las entradas es imprescindible aportar el comprobante de pago.</strong><p>Adjúntalo aquí o, si no puedes hacerlo en este momento, envíalo a <a href="mailto:info@vegadesanjuan.es">info@vegadesanjuan.es</a> indicando tu nombre y el número de reserva. La asociación lo comprobará y después confirmará la reserva. <strong>Hasta entonces, los tickets no están garantizados.</strong></p></div>}
-        {!saved.proofAttempted && canUpload && <div className="cartero-upload"><h3>Adjuntar comprobante de pago</h3><label>Archivo PDF, JPEG o PNG (máximo 8 MiB)<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={e => setFile(e.target.files?.[0] || null)} /></label><button type="button" className="cartero-button cartero-button-secondary" disabled={!file || busy} onClick={() => void uploadProof()}>{busy ? 'Enviando…' : 'Enviar justificante'}</button></div>}
+        {!saved.proofAttempted && canUpload && <div className="cartero-upload"><h3>Adjuntar comprobante de pago</h3><label>Archivo PDF, JPEG o PNG (máximo 8 MiB)<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={e => setFile(e.target.files?.[0] || null)} /></label><p className="cartero-small">Si seleccionas un archivo, se adjuntará automáticamente al pulsar «Finalizar y enviar».</p></div>}
         {saved.proofMessage && <p role="status" className="cartero-note">{saved.proofMessage}</p>}
-        <button type="button" className="cartero-button cartero-button-secondary" disabled={busy || statusCheck !== 'verified'} onClick={() => {
-          try { statusGeneration.current++; sessionStorage.removeItem(STORAGE_KEY); setSaved(null); setFields(blank); setFile(null); setError(''); setMessage(order.status === 'paid' ? 'Gracias por su reserva. El pago está confirmado. Nos vemos en el evento.' : order.status === 'pending' || order.status === 'needs_review' ? 'Gracias por su solicitud. La reserva queda pendiente de comprobación. Las entradas no están garantizadas hasta su confirmación.' : 'Gracias. La solicitud no está confirmada. Contacte con la asociación si tiene dudas.'); setFinished(true); }
-          catch { setError('No se han podido borrar los datos temporales de esta pestaña.'); }
-        }}>Finalizar y borrar datos de esta pestaña</button>
+        <button type="button" className="cartero-button cartero-button-secondary" disabled={busy || statusCheck !== 'verified'} onClick={() => void finishReservation()}>{busy ? 'Enviando…' : 'Finalizar y enviar'}</button>
       </section>}
       {!finished && !saved && event && <form className="cartero-card cartero-form" onSubmit={onSubmit}>
         <h2>Datos de la solicitud</h2>
