@@ -3,7 +3,7 @@ import { CheckCircle2, LoaderCircle, Search, Ticket, Undo2 } from 'lucide-react'
 import './Private.css';
 
 type Entity = Record<string, any>;
-type DeliveryRow = Entity & { eventId: number; eventTitle: string; eventDate: string; delivered: boolean | null; deliveredAt: string | null };
+type DeliveryRow = Entity & { source: 'member' | 'public'; eventId: number; eventTitle: string; eventDate: string; delivered: boolean | null; deliveredAt: string | null };
 
 function positiveId(value: unknown): number | null {
   const n = Number(value);
@@ -38,10 +38,19 @@ export default function TicketDelivery({ events, userId }: { events: Entity[]; u
     setLoading(true); setMessage(null);
     try {
       const result = await Promise.all(events.filter(event => positiveId(event.id)).map(async event => {
-        const response = await fetch(`/api/admin/events/${event.id}/attendees`, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Expected-User-Id': String(userId) } });
-        const data = await response.json();
-        if (!response.ok || data.ok !== true || !Array.isArray(data.orders)) throw new Error(data.error || 'No se pudieron cargar las reservas.');
-        return data.orders.map((order: Entity) => ({ ...order, eventId: Number(event.id), eventTitle: String(event.title || `Evento #${event.id}`), eventDate: String(event.startsAt || event.starts_at || '') }));
+        const headers = { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Expected-User-Id': String(userId) } } as RequestInit;
+        const [memberResponse, publicResponse] = await Promise.all([
+          fetch(`/api/admin/events/${event.id}/attendees`, headers),
+          fetch(`/api/admin/events/${event.id}/public-orders/overview`, headers),
+        ]);
+        const memberData = await memberResponse.json(), publicData = await publicResponse.json();
+        if (!memberResponse.ok || memberData.ok !== true || !Array.isArray(memberData.orders)) throw new Error(memberData.error || 'No se pudieron cargar las reservas de socios.');
+        if (!publicResponse.ok || publicData.ok !== true || !Array.isArray(publicData.orders)) throw new Error(publicData.error || 'No se pudieron cargar las reservas públicas.');
+        const details = { eventId: Number(event.id), eventTitle: String(event.title || `Evento #${event.id}`), eventDate: String(event.startsAt || event.starts_at || '') };
+        return [
+          ...memberData.orders.map((order: Entity) => ({ ...order, source: 'member' as const, delivered: order.ticketsDelivered, deliveredAt: order.deliveredAt, ...details })),
+          ...publicData.orders.map((order: Entity) => ({ ...order, source: 'public' as const, delivered: order.delivered === true || order.delivered === 1 || order.delivered === '1', deliveredAt: order.delivered_at, ...details })),
+        ];
       }));
       setRows(result.flat());
     } catch (error) { setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'No se pudieron cargar las reservas.' }); }
@@ -58,10 +67,11 @@ export default function TicketDelivery({ events, userId }: { events: Entity[]; u
     if (delivered && stripe && !window.confirm('Este pedido tiene pago con tarjeta. Confirma que has comprobado el pago en Stripe antes de entregar las entradas.')) return;
     setBusy(`${row.eventId}:${id}`); setMessage(null);
     try {
-      const response = await fetch(`/api/admin/events/${row.eventId}/orders/${id}/delivery/v1`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ delivered, ...(delivered && stripe ? { confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true } : {}) }) });
+      const endpoint = row.source === 'public' ? `/api/admin/events/${row.eventId}/public-orders/${id}/deliver` : `/api/admin/events/${row.eventId}/orders/${id}/delivery/v1`;
+      const response = await fetch(endpoint, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Expected-User-Id': String(userId), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify(row.source === 'public' ? { delivered } : { delivered, ...(delivered && stripe ? { confirmStripeDashboard: true, confirmStripeUnmatchedRisks: true } : {}) }) });
       const data = await response.json();
       if (!response.ok || data.ok !== true || data.delivered !== delivered) throw new Error(data.error || 'No se pudo actualizar la entrega.');
-      setRows(previous => previous.map(item => item === row ? { ...item, delivered, deliveredAt: delivered ? new Date().toISOString() : null } : item));
+      setRows(previous => previous.map(item => item.source === row.source && String(item.eventId) === String(row.eventId) && String(item.id) === String(id) ? { ...item, delivered, deliveredAt: delivered ? new Date().toISOString() : null } : item));
       setMessage({ kind: 'success', text: `Reserva de ${text(row)} actualizada.` });
     } catch (error) { setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'No se pudo actualizar la entrega.' }); }
     finally { setBusy(''); }
