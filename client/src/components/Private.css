@@ -150,3 +150,27 @@
   #family-members-panel .pv-member-sheet { overflow: visible !important; }
   #family-members-panel .pv-member-sheet-head, #family-members-panel .pv-member-sheet-row { min-width: 0 !important; }
 }
+
+.pv-ticket-delivery { margin-top: 24px; }
+.pv-ticket-delivery-filters { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(180px, 0.35fr) minmax(220px, 0.45fr); gap: 12px; align-items: end; margin: 22px 0 10px; }
+.pv-ticket-delivery-filters label { display: grid; gap: 6px; font-size: 0.78rem; font-weight: 700; color: var(--pv-ink-soft, #5e625f); }
+.pv-ticket-delivery-filters .pv-search { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 0 12px; min-height: 44px; border: 1px solid var(--pv-line, #dfe3df); border-radius: 10px; background: #fff; }
+.pv-ticket-delivery-filters .pv-search input { border: 0; outline: 0; min-width: 0; padding: 0; width: 100%; }
+.pv-ticket-delivery-list { display: grid; gap: 12px; margin-top: 16px; }
+.pv-ticket-delivery-card { display: flex; justify-content: space-between; gap: 18px; align-items: center; padding: 16px; border: 1px solid var(--pv-line, #dfe3df); border-radius: 14px; background: #fff; }
+.pv-ticket-delivery-card.is-delivered { background: #f7fbf8; }
+.pv-ticket-delivery-main { min-width: 0; display: grid; gap: 9px; }
+.pv-ticket-delivery-title { display: grid; gap: 3px; }
+.pv-ticket-delivery-title strong { font-size: 1rem; }
+.pv-ticket-delivery-title span { color: var(--pv-ink-soft, #5e625f); font-size: 0.82rem; }
+.pv-ticket-delivery-details { display: flex; flex-wrap: wrap; gap: 5px 16px; color: var(--pv-ink-soft, #5e625f); font-size: 0.82rem; }
+.pv-ticket-delivery-status { display: flex; flex-wrap: wrap; gap: 6px; }
+.pv-ticket-delivery-action { flex: 0 0 auto; white-space: nowrap; }
+.pv-spin { animation: pv-spin 0.9s linear infinite; }
+@keyframes pv-spin { to { transform: rotate(360deg); } }
+@media (max-width: 760px) {
+  .pv-ticket-delivery-filters { grid-template-columns: 1fr; }
+  .pv-ticket-delivery-card { align-items: stretch; flex-direction: column; gap: 14px; }
+  .pv-ticket-delivery-action { width: 100%; justify-content: center; min-height: 44px; }
+  .pv-ticket-delivery-details { display: grid; gap: 5px; }
+}
